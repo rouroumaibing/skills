@@ -45,6 +45,7 @@
    - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次可能需输入一次跳板机密码（仅交互终端）。
    - `python3 scripts/setup_ssh.py bastion`：跳板机 → 节点。在跳板机上确保共用密钥存在，并把其公钥**追加**到各节点（缺省用 `kubectl` 自动发现，或 `--nodes <ip...>` 指定）。
    - `python3 scripts/setup_ssh.py status`：体检当前免密状态（本机密钥 / 到跳板机 / 到节点）。
+   - `python3 scripts/setup_ssh.py trust-host --fingerprint <新指纹>`：跳板机重装/迁移导致主机密钥变更后，人工核实新指纹并显式更新信任锚点；指纹须与服务端实时密钥严格相等，脚本绝不自动接受变更，也不改写用户 `~/.ssh/known_hosts`。
    - `python3 scripts/setup_ssh.py --help`：查看全部子命令（含 `export-bundle` / `import-bundle`）。
 
 ## 3. 免密模型与分发
@@ -59,7 +60,8 @@
 **幂等 / 防覆盖（脚本已内建）**：
 - 密钥**只生成不覆盖**：已存在则跳过；若只有公钥没有私钥，报错退出而不重新生成（避免与已分发公钥失配）。
 - `authorized_keys` **只追加不覆写**：用 `grep -qxF` 按整行去重后再追加；重复运行不产生重复行，也不清掉别人的密钥。
-- **主机密钥校验**（Paramiko）：未知主机按 `accept-new` 接受并记录；**已存主机密钥变更则拒绝**（`BadHostKeyException`），不静默信任。
+- **主机密钥校验**（Paramiko）：未知主机按 `accept-new` 接受并记录到 skill 本地缓存 `~/.cache/troubleshooting/known_hosts`；**已存主机密钥变更则拒绝**（`BadHostKeyException`），不静默信任。
+- **合法轮换（跳板机重装/迁移）**：这是信任锚点事件，不是认证失败——脚本输出 `status=HOST_KEY_CHANGED` 及旧/新指纹，**不会**提示用户反复输密码。恢复路径只有一条：运维带外核实新指纹（云控制台 / VNC / 同事），然后本人在终端运行 `setup_ssh.py trust-host --fingerprint <新指纹>`。该命令实时取服务端密钥与所传指纹严格比对，原子替换缓存中该 `host:port` 条目（其他主机与注释保留、权限 600）；无指纹的交互终端会询问，非交互终端直接拒绝。若旧指纹仍在用户 `~/.ssh/known_hosts`，脚本报告后退出，由用户本人清理——工具不改写该文件。
 - 私钥权限 `600`，`~/.ssh` 目录 `700`；本机无需 `~/.ssh/config` 或 ControlMaster，连接在进程内按 target 缓存复用。
 
 **给同事分发时，拷哪个文件？**

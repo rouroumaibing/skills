@@ -1,6 +1,6 @@
 ---
 name: troubleshooting
-description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志；或要求执行集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求），即使用户没明确说 troubleshooting。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
+description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配/跳板机换密钥后免密失败（HOST_KEY_CHANGED / trust-host）；或要求执行集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求），即使用户没明确说 troubleshooting。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
 metadata:
   agent_created: true
   version: "11"
@@ -13,7 +13,7 @@ metadata:
 ## 依赖与初始化
 
 - **依赖**：`python3`（≥3.8）、`PyYAML`、`paramiko`、`git`。跳板机上的 `kubectl` **可选**（仅 pods/logs/events 与按节点名解析需要；节点通道可传 IP 或配 `conn.node_ips` 映射绕过，host 通道走直连隧道，均不需 kubectl）。SSH 传输用 Paramiko（纯 Python，不依赖本机 OpenSSH，因此没有 Windows `ControlMaster`/`ControlPath` 的 `getsockname failed` 问题）；节点跳转仍在跳板机上用 `ssh`。排查脚本均为只读 Python（配置用 PyYAML 解析）；**运行期唯一写操作入口是 `scripts/apply.py`**（白名单 + 授权分层 + 强制先备份），复验用 `scripts/verify.py`（PASS/FAIL）。
-- **首次配置**：编辑 `config.yaml` 填入 `conn`（跳板机地址：`public-ip` 与 `private-ip` 至少一个；**配了公网就优先走公网**，纯内网可不配公网或把它填成同一内网地址；SSH 用户默认 `root`）、`codehub`（组件→本地仓库路径，map 形式可带 `aliases`/`selector`）、`worktree.workdir`（版本 worktree 目录）。可选覆盖键：`conn.user` / `conn.namespace` / `conn.context` / `conn.scan_dirs`（详见 per-skill README）。**跳板机认证不写密码/密钥**，走公钥免密（见下 `setup_ssh.py`）；**只有**连非集群机器的 host 通道允许在 `conn.sshpassword`（共享密码列表，按顺序逐个尝试）写明文密码——该文件不入库（仓库只提交 `config.yaml.example` 模板），权限建议 600；特定机器需定制 user/port 时再用 `conn.host_credentials.<host>` 覆盖。**首次免密用 `scripts/setup_ssh.py`**：`local`（本机→跳板机）/ `bastion`（跳板机→节点）/ `status`（体检），另有 `export-bundle` / `import-bundle` 用于免密凭据的分发与导入，幂等可重复运行；两类密钥的分发与防覆盖策略见同目录 `README.md` 第 3 节。注意：`setup_ssh.py` 是**配置期**的写工具（由运维人员手动运行，排查过程不要调用它）；**运行期**唯一写操作入口是 `scripts/apply.py`（修复场景，受写命令白名单 / T1/T2R/T2U/T3 授权分层 / 强制先备份三重约束，详见下方「安全红线」）。
+- **首次配置**：编辑 `config.yaml` 填入 `conn`（跳板机地址：`public-ip` 与 `private-ip` 至少一个；**配了公网就优先走公网**，纯内网可不配公网或把它填成同一内网地址；SSH 用户默认 `root`）、`codehub`（组件→本地仓库路径，map 形式可带 `aliases`/`selector`）、`worktree.workdir`（版本 worktree 目录）。可选覆盖键：`conn.user` / `conn.namespace` / `conn.context` / `conn.scan_dirs`（详见 per-skill README）。**跳板机认证不写密码/密钥**，走公钥免密（见下 `setup_ssh.py`）；**只有**连非集群机器的 host 通道允许在 `conn.sshpassword`（共享密码列表，按顺序逐个尝试）写明文密码——该文件不入库（仓库只提交 `config.yaml.example` 模板），权限建议 600；特定机器需定制 user/port 时再用 `conn.host_credentials.<host>` 覆盖。**首次免密用 `scripts/setup_ssh.py`**：`local`（本机→跳板机）/ `bastion`（跳板机→节点）/ `status`（体检），另有 `export-bundle` / `import-bundle` 用于免密凭据的分发与导入，`trust-host` 用于跳板机主机密钥轮换后**人工核实指纹并显式更新信任锚点**，均幂等可重复运行；两类密钥的分发与防覆盖策略见同目录 `README.md` 第 3 节。注意：`setup_ssh.py` 是**配置期**的写工具（由运维人员手动运行，排查过程不要调用它）；**运行期**唯一写操作入口是 `scripts/apply.py`（修复场景，受写命令白名单 / T1/T2R/T2U/T3 授权分层 / 强制先备份三重约束，详见下方「安全红线」）。
 - **环境访问只通过 `scripts/`**：Agent 不得直接执行 `ssh` / `kubectl`；脚本内部已是「连跳板机 → 在跳板机上执行 kubectl / 经跳板机 hop 到节点」，连接信息只来自 `config.conn`，Agent 不得自己拼接 IP 或主机名。**写操作只经 `scripts/apply.py`**（kubectl / node / db 三通道），复验只经 `scripts/verify.py`。详见下方「安全红线」。
 
 ## 场景路由
@@ -64,7 +64,8 @@ metadata:
 - 节点日志仅允许读取 `config.conn.scan_dirs`（缺省 `/var/log`、`/var/log/pods`、`/var/log/containers`、`/data/logs`；`/var/lib/kubelet` 含节点 pki 私钥，刻意不进缺省集）下的路径，且带尾斜杠校验防目录前缀绕过；`--any-path` 是唯一显式越界开关，用时必回显告警（可审计，不静默）。
 - `node-exec` 只放行按场景（node/network/pod）白名单化的只读诊断命令；`nsenter-net` 为复合门（纯数字 PID + network 白名单内部命令，`-t <pid> -n` 构型由脚本拼装），用于容器网络命名空间内的只读取证。
 - 不得读取 `~/.ssh/` 下的任何内容。
-- 状态码为 `NEEDS_MANUAL_AUTH`、`HOP_FAIL` 时：**只提示用户在自己终端手动执行对应命令，然后等待**，不得自行重试绕过。
+- 状态码为 `NEEDS_MANUAL_AUTH`、`HOP_FAIL`、`HOST_KEY_CHANGED` 时：**只提示用户在自己终端手动执行对应命令，然后等待**，不得自行重试绕过。
+- 主机密钥变更（`HOST_KEY_CHANGED`）是**信任锚点事件，不是认证问题**：Agent 不得代为执行 `trust-host`、不得改 `known_hosts`、不得让用户反复输入密码。新指纹必须由用户带外核实（云控制台 / VNC / 运维同事）后本人确认。
 - 节点日志（`node-log` / `node-journal`）依赖跳板机对节点的免密；若 `HOP_FAIL`，只提示用户在跳板机侧配置对该节点的免密（`ssh root@<node>`），Agent 不自行处理密钥分发。节点命令的 `<node>` 可直接传 IP 或走 `conn.node_ips` 映射，无需 kubectl 解析。
 - **host 通道**（`logs.py host-exec` / `host-log`）：经跳板机 direct-tcpip 隧道在本机与任意非集群机器建立端到端 SSH，凭据来自 `config.conn.sshpassword` 共享列表（按顺序逐个尝试）或 `config.conn.host_credentials.<host>` 按机器覆盖（支持明文密码，仅本地 config）。host 严格校验、命令走与 node-exec 相同的只读白名单（含 tcpdump 约束）；密码不回显、不进任何 status/日志。该通道是**只读诊断**，不接入 apply.py 写通道。
 - **本 skill 没有 production 确认门（protected）**：排查脚本只读，但跳板机/节点均以 `root` 登录，`root` 本身不构成只读边界。请只把它指向开发/测试跳板机；若必须连生产，调用前请自行确认（**连生产属 T2「显式确认后放行」，非 T3 禁止**）。节点日志路径若指向软链接，`root` 下 `tail` 会跟随链接读到目录外文件，脚本已在节点上 `readlink -f` 解析真实路径后重新校验扫描目录集；读取目录集外路径属显式越界（`--any-path`），请确认可信。
@@ -83,7 +84,8 @@ metadata:
 | 状态 | 含义 | 动作 |
 |---|---|---|
 | BASTION_OK | 跳板机连通（connect.py） | 成功，继续第一段发现 |
-| NEEDS_MANUAL_AUTH | 本机到跳板机未连通 / 未免密 | 提示用户运行 `python3 scripts/setup_ssh.py local`，等待 |
+| NEEDS_MANUAL_AUTH | 本机到跳板机未连通 / 未免密（**不含**主机密钥变更） | 提示用户运行 `python3 scripts/setup_ssh.py local`，等待 |
+| HOST_KEY_CHANGED | 跳板机主机密钥变更：已信任指纹与服务端当前指纹不一致 | 输出旧/新指纹；提示用户带外核实后本人运行 `setup_ssh.py trust-host --fingerprint <新指纹>`；Agent 不代跑、不改 known_hosts |
 | KUBECTL_OK / KUBECTL_UNAVAILABLE | kubectl 可用 / 不可用或未安装（后者**警告非失败**） | OK 照常用；UNAVAILABLE 时 pod 类命令与按节点名解析不可用，节点通道传 IP 或用 `conn.node_ips`、host 通道走隧道均照常 |
 | UNKNOWN_COMPONENT | 组件名不在 config.codehub | 展示 known 列表，请用户选 |
 | NO_PODS | selector 没匹配到 pod | `logs`/`pods` 已默认扫描全部 namespace，并**平台无关地**自动尝试通用标签键 `app=`/`k8s-app=`/`component=`，再按 **pod 名称子串**兜底；组件 label 特殊时在 codehub 配 `selector` 覆盖。注意：**托管控制面集群（云厂商托管版）不下发控制面 Pod**，此时 NO_PODS 属真阴性，应改用节点日志或运行时实验取证 |

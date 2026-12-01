@@ -42,6 +42,8 @@ Design notes
 from __future__ import annotations
 
 import atexit
+import base64
+import hashlib
 import os
 import re
 import socket
@@ -293,7 +295,46 @@ class _AuthFailure(Exception):
 
 
 class _ConnFailure(Exception):
-    """Raised when a target cannot be reached or its host key changed."""
+    """Raised when a target cannot be reached."""
+
+
+class HostKeyChanged(_ConnFailure):
+    """A previously trusted host presented a different identity key (TOFU mismatch).
+
+    Kept distinct from the generic connection failure so every caller can emit
+    its own status instead of mislabelling a server-identity change as an
+    authentication problem ("please type the password again").
+    """
+
+    def __init__(self, host: str, got: str, expected: str):
+        self.host = host
+        self.got = got
+        self.expected = expected
+        super().__init__(
+            f"主机密钥不匹配(疑被篡改) {host}: got={got}, expected={expected}")
+
+
+def host_key_fingerprint(key) -> str:
+    """Fingerprint of a Paramiko PKey in ``ssh-keygen -lf`` form."""
+    return "SHA256:" + base64.b64encode(
+        hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+
+
+def parse_target(target: str) -> tuple[str, str, int]:
+    """Split ``user@host[:port]`` into (user, host, port); IPv4 form only."""
+    user, _, hostport = target.partition("@")
+    host, port = hostport, DEFAULT_SSH_PORT
+    if hostport.count(":") == 1:
+        h, _, p = hostport.rpartition(":")
+        if p.isdigit():
+            host, port = h, int(p)
+    return (user or "root"), host, port
+
+
+def skill_known_hosts_path() -> tuple[str, str]:
+    """Return (cache_dir, known_hosts_path) for the skill-local trust store."""
+    kh_dir = os.path.join(os.path.expanduser("~/.cache"), "troubleshooting")
+    return kh_dir, os.path.join(kh_dir, "known_hosts")
 
 
 def _load_kh_tolerant(hostkeys: "paramiko.hostkeys.HostKeys", path: str) -> None:
@@ -350,8 +391,7 @@ def make_ssh_client() -> "paramiko.SSHClient":
         pass
     except Exception as exc:  # InvalidHostKey(Exception) 不属 SSHException；降级为告警不崩溃
         sys.stderr.write(f"warn: 读取系统 known_hosts 失败: {exc}\n")
-    kh_dir = os.path.join(os.path.expanduser("~/.cache"), "troubleshooting")
-    skill_hosts = os.path.join(kh_dir, "known_hosts")
+    kh_dir, skill_hosts = skill_known_hosts_path()
     try:
         os.makedirs(kh_dir, exist_ok=True)
         os.chmod(kh_dir, 0o700)
@@ -379,16 +419,11 @@ def connect_client(client: "paramiko.SSHClient", target: str, *,
     Exceptions from Paramiko propagate so callers can map them to statuses.
     """
     timeout = timeout or DEFAULT_CONNECT_TIMEOUT
-    user, _, hostport = target.partition("@")
-    host, port = hostport, None
-    if hostport.count(":") == 1:
-        h, _, p = hostport.rpartition(":")
-        if p.isdigit():
-            host, port = h, int(p)
+    user, host, port = parse_target(target)
     kwargs = {
         "hostname": host,
-        "port": port or DEFAULT_SSH_PORT,
-        "username": user or "root",
+        "port": port,
+        "username": user,
         "timeout": timeout,
         "banner_timeout": timeout + 10,
         "auth_timeout": timeout + 10,
@@ -447,7 +482,10 @@ def get_client(target: str, *, timeout: int | None = None) -> "paramiko.SSHClien
         raise _AuthFailure("passwordless auth rejected")
     except paramiko.BadHostKeyException as exc:
         _safe_close(client)
-        raise _ConnFailure(f"主机密钥不匹配(疑被篡改): {exc}")
+        raise HostKeyChanged(
+            exc.hostname or host,
+            host_key_fingerprint(exc.key) if exc.key else "(unknown)",
+            host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)")
     except (paramiko.SSHException, socket.timeout, OSError) as exc:
         _safe_close(client)
         raise _ConnFailure(str(exc))
@@ -514,6 +552,18 @@ def run_ssh(target: str, remote_command: str, *, timeout: int = DEFAULT_CONNECT_
         if check:
             die(f"无法免密登录 {target}（NEEDS_MANUAL_AUTH）；"
                 "请先在终端完成免密配置（setup_ssh.py local）")
+        return _Result(255)
+    except HostKeyChanged as exc:
+        # NEVER collapse this into NEEDS_MANUAL_AUTH: more passwords cannot fix
+        # a rejected server identity. Point at the explicit, human-confirmed
+        # rotation path instead (trust-host requires the new fingerprint).
+        sys.stderr.write(
+            f"warn: HOST_KEY_CHANGED {target} got={exc.got} expected={exc.expected}\n")
+        sys.stderr.write(
+            "warn: 请带外核实新指纹，确认后由本人在终端执行 "
+            "`setup_ssh.py trust-host --fingerprint <新指纹>`\n")
+        if check:
+            die(f"HOST_KEY_CHANGED host={target} got={exc.got} expected={exc.expected}")
         return _Result(255)
     except _ConnFailure as exc:
         sys.stderr.write(f"warn: 连接失败 {target}: {exc}\n")
@@ -689,7 +739,10 @@ def _tunnel_client(key: str, host: str, cred: dict, timeout: int) -> "paramiko.S
             continue  # try the next password
         except paramiko.BadHostKeyException as exc:
             _safe_close(client)
-            raise _ConnFailure(f"目标机 {host} 主机密钥不匹配(疑被篡改): {exc}")
+            raise HostKeyChanged(
+                host,
+                host_key_fingerprint(exc.key) if exc.key else "(unknown)",
+                host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)")
         except (paramiko.SSHException, socket.timeout, OSError) as exc:
             _safe_close(client)
             raise _ConnFailure(f"隧道连接失败 {host}:{port}: {exc}")
@@ -750,6 +803,12 @@ def execute_on_host(host: str, *command, timeout: int | None = None,
         sys.stderr.write(f"warn: {exc}\n")
         if check:
             die(f"HOST_AUTH_FAIL host={host}：{exc}")
+        return _Result(255)
+    except HostKeyChanged as exc:
+        sys.stderr.write(
+            f"warn: HOST_KEY_CHANGED {host} got={exc.got} expected={exc.expected}\n")
+        if check:
+            die(f"HOST_KEY_CHANGED host={host} got={exc.got} expected={exc.expected}")
         return _Result(255)
     except _ConnFailure as exc:
         sys.stderr.write(f"warn: 隧道失败 {host}: {exc}\n")

@@ -7,6 +7,8 @@
 
   1) 本机  -> 跳板机        子命令 ``local``
   2) 跳板机 -> 集群节点      子命令 ``bastion``
+  3) 主机密钥轮换后的信任锚点更新 子命令 ``trust-host``（必须显式指纹，
+     服务端实时比对后才原子替换缓存条目；绝不自动接受新的主机身份）
 
 **传输用 Paramiko（纯 Python SSH），不依赖本机 OpenSSH。** 因此 Windows 上
 ``ControlMaster auto + ControlPath ~/.ssh/cm/%C`` 报 ``getsockname failed: Not a socket``
@@ -164,6 +166,94 @@ def key_fingerprint(path: Path = PUBLIC_KEY) -> str:
     return "SHA256:" + base64.b64encode(digest).decode().rstrip("=")
 
 
+# --------------------- 主机身份：显式、可审计的信任轮换 ---------------------
+# 主机密钥校验防的是中间人；TOFU 缓存只记录"首次连到的是谁"，并不等于
+# "这就是正确的跳板机"。跳板机重装/迁移导致密钥轮换是正常运维事件，必须有
+# 一条"人核实指纹 -> 显式确认 -> 原子替换锚点"的路径，而不是让人手改文件。
+def probe_remote_key(target: str, *, timeout: int = 15):
+    """Fetch the live server identity key WITHOUT consulting any known_hosts.
+
+    A bare Paramiko Transport performs key exchange only — no auth, no
+    AutoAddPolicy, no trust-store mutation. The operator must verify the
+    returned fingerprint out-of-band before ``trust-host`` accepts it.
+    """
+    _, host, port = lib.parse_target(target)
+    sock = socket.create_connection((host, port), timeout=timeout)
+    transport = paramiko.Transport(sock)
+    try:
+        transport.connect()
+        return transport.get_remote_server_key()
+    finally:
+        transport.close()
+
+
+def _host_token(target: str) -> str:
+    _, host, port = lib.parse_target(target)
+    return f"[{host}]:{port}" if port != 22 else host
+
+
+def cached_fingerprints(target: str) -> dict:
+    """Map trusted SHA256 fingerprints -> source labels ('system'/'skill').
+
+    Both trust stores are read: a stale entry in the user's read-only
+    known_hosts must be detected, otherwise replacing only the skill cache
+    would leave Paramiko rejecting the connection via its system keys.
+    """
+    token = _host_token(target)
+    found = {}
+    _, skill_hosts = lib.skill_known_hosts_path()
+    sources = ((os.path.expanduser("~/.ssh/known_hosts"), "system"),
+               (skill_hosts, "skill"))
+    for path_name, label in sources:
+        hostkeys = paramiko.hostkeys.HostKeys()
+        try:
+            lib._load_kh_tolerant(hostkeys, path_name)
+        except FileNotFoundError:
+            continue
+        except Exception as exc:
+            warn(f"读取 {label} known_hosts 失败: {exc}")
+            continue
+        try:
+            # Paramiko returns None (not {}) when the host has no entry.
+            entries = hostkeys.lookup(token) or {}
+        except Exception:
+            entries = {}
+        for key in entries.values():
+            if key is not None:
+                found.setdefault(lib.host_key_fingerprint(key), set()).add(label)
+    return found
+
+
+def diagnose_host_key(target: str, *, timeout: int = 15) -> tuple:
+    """Return (state, trusted_summary, live_fingerprint).
+
+    state is MATCH / NEW / CHANGED / UNKNOWN. UNKNOWN means the probe itself
+    failed (e.g. network), so the caller falls through to the normal connect
+    path instead of blocking on an inconclusive preflight.
+    """
+    cached = cached_fingerprints(target)
+    trusted = ", ".join(sorted(cached)) or "(none)"
+    try:
+        live = lib.host_key_fingerprint(probe_remote_key(target, timeout=timeout))
+    except (paramiko.SSHException, socket.timeout, OSError) as exc:
+        warn(f"主机密钥预检未完成（继续常规连接，由连接层报告具体原因）: {exc}")
+        return "UNKNOWN", trusted, ""
+    if not cached:
+        return "NEW", trusted, live
+    if live in cached:
+        return "MATCH", live, live
+    return "CHANGED", trusted, live
+
+
+def report_host_key_changed(target: str, trusted: str, live: str) -> None:
+    """Emit the dedicated status and the ONLY supported recovery path."""
+    print(f"status=HOST_KEY_CHANGED host={target}")
+    print(f"  已信任指纹: {trusted}")
+    print(f"  当前指纹:   {live}")
+    print("  请先带外核实当前指纹（云控制台 / VNC / 运维同事），确认合法后由本人在终端执行:")
+    print(f"  python3 scripts/setup_ssh.py trust-host --fingerprint {live}")
+
+
 # ------------------------------- 连接 / 远端幂等追加 -------------------------------
 def _connect(target: str, *, timeout: int = 15, allow_interactive: bool = True):
     """Return a connected Paramiko client to *target*, or None on failure.
@@ -251,8 +341,13 @@ def verify_passwordless(target: str, *, timeout: int = 15) -> bool:
         lib.connect_client(client, target, timeout=timeout)
         returncode, _, _ = _exec(client, "true", timeout=timeout)
         return returncode == 0
-    except (paramiko.AuthenticationException, paramiko.BadHostKeyException,
-            paramiko.SSHException, socket.timeout, OSError):
+    except paramiko.BadHostKeyException as exc:
+        raise lib.HostKeyChanged(
+            target,
+            lib.host_key_fingerprint(exc.key) if exc.key else "(unknown)",
+            lib.host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)")
+    except (paramiko.AuthenticationException, paramiko.SSHException,
+            socket.timeout, OSError):
         return False
     finally:
         _close(client)
@@ -308,8 +403,19 @@ def cmd_local(args) -> None:
         info(f"[key] 指纹: {fingerprint}")
 
     target = lib.bastion_target(conn, conn.public_ip)
+    state, trusted, live = diagnose_host_key(target, timeout=conn.connect_timeout)
+    if state == "CHANGED":
+        report_host_key_changed(target, trusted, live)
+        return
     info(f"[push] 追加本机公钥到跳板机 {target}（paramiko，幂等，只追加不覆盖）…")
-    status = append_public_key(target, public_key)
+    try:
+        status = append_public_key(target, public_key)
+    except paramiko.BadHostKeyException as exc:
+        report_host_key_changed(
+            target,
+            lib.host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)",
+            lib.host_key_fingerprint(exc.key) if exc.key else "(unknown)")
+        return
     if status == "ALREADY":
         info(f"[push] 跳板机已信任本机公钥（重复配置，无需改动）: {target}")
     elif status == "APPENDED":
@@ -319,10 +425,88 @@ def cmd_local(args) -> None:
              "（非交互终端 / 密码错误 / 网络不通）。")
         warn("       请在交互终端重跑本命令并输入一次跳板机密码。")
 
-    if verify_passwordless(target):
+    try:
+        verified = verify_passwordless(target)
+    except lib.HostKeyChanged as exc:
+        report_host_key_changed(exc.host, exc.expected, exc.got)
+        return
+    if verified:
         info(f"[verify] status=LOCAL_OK 免密登录跳板机成功: {target}")
     else:
         warn(f"[verify] status=NEEDS_MANUAL_AUTH 仍无法免密登录 {target}；请在交互终端重跑 local。")
+
+
+def cmd_trust_host(args) -> None:
+    """Replace the bastion trust anchor ONLY after an explicit fingerprint match.
+
+    Non-interactive callers must pass --fingerprint. The supplied value is
+    compared to the key actually served by the target at this moment, so a
+    stale/typo'd value can never install a new anchor. The user's real
+    known_hosts is never rewritten: a stale entry there is reported and the
+    operator must handle it personally.
+    """
+    conn = load_connection()
+    target = _resolve_bastion_target(args.host)
+    cached = cached_fingerprints(target)
+    try:
+        key = probe_remote_key(target, timeout=conn.connect_timeout)
+    except (paramiko.SSHException, socket.timeout, OSError) as exc:
+        die(f"HOST_KEY_CHANGED 无法获取服务端主机密钥 {target}: {exc}")
+    live = lib.host_key_fingerprint(key)
+
+    if live in cached and len(cached) == 1:
+        print(f"status=ALREADY host={target} fingerprint={live}")
+        return
+
+    stale_system = {fp for fp, labels in cached.items()
+                    if "system" in labels and fp != live}
+    if stale_system:
+        print(f"status=HOST_KEY_CHANGED host={target}")
+        print(f"  旧指纹仍在用户 ~/.ssh/known_hosts: {', '.join(sorted(stale_system))}")
+        print("  本工具不改写用户 known_hosts；请本人核实后手动清理该条目再重试。")
+        sys.exit(2)
+
+    supplied = (args.fingerprint or "").strip()
+    if not supplied:
+        if not sys.stdin.isatty():
+            report_host_key_changed(target, ", ".join(sorted(cached)) or "(none)", live)
+            sys.exit(2)
+        supplied = input(f"请输入带外核实后的新指纹（当前服务端为 {live}）: ").strip()
+    if supplied.lower().startswith("sha256:"):
+        supplied = "SHA256:" + supplied[7:]
+    if supplied != live:
+        die(f"FINGERPRINT_MISMATCH 指定={supplied} 服务端={live}；信任锚点未改动")
+
+    kh_dir, skill_hosts = lib.skill_known_hosts_path()
+    os.makedirs(kh_dir, exist_ok=True)
+    os.chmod(kh_dir, 0o700)
+    try:
+        with open(skill_hosts, encoding="utf-8", errors="replace") as fh:
+            old_lines = fh.read().splitlines()
+    except FileNotFoundError:
+        old_lines = []
+    token = _host_token(target)
+    kept = []
+    for line in old_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            kept.append(line)
+            continue
+        if stripped.split()[0] == token:
+            continue  # drop every stale entry for this host:port only
+        kept.append(line)
+    blob = base64.b64encode(key.asbytes()).decode()
+    kept.append(f"{token} {key.get_name()} {blob}")
+    tmp = skill_hosts + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(kept) + "\n")
+    os.replace(tmp, skill_hosts)
+    os.chmod(skill_hosts, 0o600)
+    print(f"status=HOST_KEY_TRUSTED host={target} "
+          f"old={', '.join(sorted(cached)) or '(none)'} new={live}")
+    warn("仅当该指纹来自带外可信渠道时此操作才安全；本工具只更新 skill 缓存，"
+         "不改写用户 known_hosts，也不触碰其他主机条目。")
 
 
 def cmd_bastion(args) -> None:
@@ -369,7 +553,11 @@ def cmd_status(args) -> None:
         rows.append(("本机密钥", "MISSING", "运行 setup_ssh.py local 生成"))
 
     target = lib.bastion_target(conn, conn.public_ip)
-    reachable = verify_passwordless(target)
+    try:
+        reachable = verify_passwordless(target)
+    except lib.HostKeyChanged as exc:
+        report_host_key_changed(exc.host, exc.expected, exc.got)
+        return
     rows.append(("本机 -> 跳板机 免密", "OK" if reachable else "FAIL", target))
 
     if reachable and PUBLIC_KEY.exists():
@@ -511,7 +699,8 @@ def build_parser() -> argparse.ArgumentParser:
             "两类密钥 / 两套分发:\n"
             "  local   : 每人在本机生成个人密钥，公钥追加到跳板机（可逐人吊销）\n"
             "  bastion : 全组共用一把跳板机密钥，追加到各节点（同事共用跳板机天然继承）\n"
-            "  export-bundle / import-bundle : 仅新建并行跳板机时拷贝这把共享密钥对（禁私发）\n"))
+            "  export-bundle / import-bundle : 仅新建并行跳板机时拷贝这把共享密钥对（禁私发）\n"
+            "  trust-host : 主机密钥轮换后，人工核实指纹并显式更新信任锚点\n"))
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("local", help="配置 本机 -> 跳板机 免密（幂等）",
@@ -525,6 +714,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="体检当前免密状态",
                               description="检查本机密钥、到跳板机免密、以及（可选）到节点免密。")
     p_status.add_argument("--nodes", nargs="*", default=[], help="要检查免密的节点 IP/主机名")
+
+    p_trust = sub.add_parser(
+        "trust-host",
+        help="人工核实后更换跳板机主机密钥信任锚点（必须显式给出指纹）",
+        description="实时取服务端密钥并要求 --fingerprint 与之严格相等；"
+                    "非交互终端不提供指纹则拒绝。原子替换 skill 缓存中该主机条目。")
+    p_trust.add_argument("--host", help="跳板机 user@host[:port]；缺省取 config.yaml")
+    p_trust.add_argument("--fingerprint", help="带外核实的 SHA256 指纹；必须与服务端实际密钥一致")
 
     p_export = sub.add_parser("export-bundle", help="导出跳板机密钥对（给新并行跳板机）",
                               description="经 SFTP 打包跳板机 id_ed25519(.pub) 到 tar；含私钥，仅限可信通道传输。")
@@ -544,6 +741,7 @@ _DISPATCH = {
     "local": cmd_local,
     "bastion": cmd_bastion,
     "status": cmd_status,
+    "trust-host": cmd_trust_host,
     "export-bundle": cmd_export_bundle,
     "import-bundle": cmd_import_bundle,
 }

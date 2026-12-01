@@ -2,7 +2,8 @@
 """connect.py — verify bastion SSH reachability and that kubectl works on it.
 
 Prints machine-readable statuses:
-  BASTION_OK / NEEDS_MANUAL_AUTH / KUBECTL_OK / KUBECTL_UNAVAILABLE
+  BASTION_OK / HOST_KEY_CHANGED / NEEDS_MANUAL_AUTH / KUBECTL_OK / KUBECTL_UNAVAILABLE
+(HOST_KEY_CHANGED 是信任锚点事件，输出旧/新指纹；与认证失败严格分开。)
 (KUBECTL_UNAVAILABLE is a warning, not a failure: node/host channels still work.)
 
 Usage:
@@ -18,6 +19,23 @@ import lib
 def main() -> None:
     conn = lib.load_connection()
     target = lib.bastion_target(conn)
+
+    # Classify the failure before the generic reachability check: a rotated
+    # host key is a trust-anchor event, not an authentication event. Telling
+    # the caller to run setup_ssh.py local again would only waste time.
+    try:
+        lib.get_client(target, timeout=conn.connect_timeout)
+    except lib.HostKeyChanged as exc:
+        print(f"status=HOST_KEY_CHANGED host={target} "
+              f"got={exc.got} expected={exc.expected}")
+        print("  请带外核实新指纹后由本人在终端执行:")
+        print(f"  python3 scripts/setup_ssh.py trust-host --fingerprint {exc.got}")
+        sys.exit(2)
+    except (lib._AuthFailure, lib._ConnFailure) as exc:
+        print(f"status=NEEDS_MANUAL_AUTH bastion={conn.bastion_host} ({exc})")
+        print(f"  请运行: python3 scripts/setup_ssh.py local   "
+              f"（配置本机到 {conn.user}@{conn.bastion_host} 的免密）")
+        sys.exit(2)
 
     if lib.run_ssh(target, "true", timeout=conn.connect_timeout,
                    capture=True, check=False).returncode == 0:
