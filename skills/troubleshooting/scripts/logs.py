@@ -92,6 +92,10 @@ _SCENARIO_COMMANDS: dict[str, dict[str, str]] = {
         "dmesg":    r"(-T|-l [a-z,]+|--level=[a-z,]+|)",
         "pidstat":  r"([1-9][0-9]?|-d [1-9][0-9]?|)",
         "ps":       r"(aux|-ef|aux --sort=-%cpu|aux --sort=-%mem|)",
+        # 只读列目录：磁盘排查定位大文件（df -h 后的下一步）。flags 与路径
+        # 字符集均有界、单路径；ls 无副作用，路径含 .. 亦无逃逸面。
+        "ls":       r"(-(?:l|lh|la|lah|al|alh|a)( [A-Za-z0-9_./~-]+)?"
+                    r"|(?!-)[A-Za-z0-9_./~-]+|)",
     },
     "network": {
         "ss":         r"(-[a-z]+|)",
