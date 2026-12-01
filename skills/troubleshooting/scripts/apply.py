@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """apply.py — 本 skill 唯一运行期写操作入口（修复执行 / remediation）。
 
-三通道（所有远端访问仍全部经跳板机；Agent 不得直连 ssh/kubectl、不得自拼 IP）：
+四通道（所有远端访问仍全部经跳板机；Agent 不得直连 ssh/kubectl、不得自拼 IP）：
   kubectl <args...>         集群通道：跳板机上的 kubectl 写命令
   node --snapshot <cmd> <node> <command...>
                             节点通道：跳板机 -> 节点 SSH 跳转后的写命令
   db [--snapshot <SELECT>] <pod> <sql>
                             数据库通道：kubectl exec 进 DB pod 执行 SQL
+  file <local> <remote-dir> [--overwrite] [--recursive]
+                            文件通道：本机文件/目录经 SFTP 上传至跳板机
 
 守卫链（硬性顺序，任一不过即在触达环境前拒绝）：
   1. 白名单    命令在本地切成 token，与结构化声明表逐字段比对
@@ -49,10 +51,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
+import stat
 import sys
 
 import yaml
@@ -67,6 +72,7 @@ SLUG_MAX = 60
 # 对读够用、对写不行：kubectl delete pod 优雅等待 30s 期间无输出，15s 读
 # 超时会误报 WRITE_FAILED 并诱导回滚，而删除其实已在远端生效。
 DEFAULT_WRITE_TIMEOUT = 180
+DEFAULT_TRANSFER_MAX_MB = 1024
 
 _NAME_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")   # k8s 对象名
 _NODE_NAME_RE = re.compile(r"[a-z0-9.-]+")
@@ -1003,6 +1009,139 @@ def _db_client_cmd(args, sql: str, read_only: bool = False) -> list[str]:
     return cmd
 
 
+# ----------------------------- file transfer -----------------------------
+# 上传是写操作，沿用 apply.py 的授权/备份/审计模型：
+#   * 目标路径必须在 config.transfer.allowed_targets 内（平台无关，运维配置）；
+#   * 新建目标 = T1 默认放行；覆盖既有目标 = T2U，需 --confirm 且先下载备份；
+#   * 上传后以 sha256sum 复验，不一致即回滚（覆盖则还原备份，否则删自建文件）；
+#   * 凭据目录禁作来源，传输逐条写审计日志（backup_dir/transfers.jsonl）。
+_SENSITIVE_SOURCE_DIRS = tuple(
+    os.path.expanduser(p) for p in ("~/.ssh", "~/.aws", "~/.gnupg")
+)
+
+
+def transfer_cfg() -> dict:
+    cfg = lib.load_config().get("transfer") or {}
+    if not isinstance(cfg, dict):
+        lib.die("config.transfer 须为映射")
+    return cfg
+
+
+def allowed_targets() -> list[str]:
+    raw = transfer_cfg().get("allowed_targets") or []
+    if not isinstance(raw, list) or not raw:
+        lib.die("config.transfer.allowed_targets 必须是非空绝对路径列表（上传通道按此收敛）")
+    out = []
+    for item in raw:
+        p = str(item)
+        if not p.startswith("/") or ".." in p or not _PATH_RE.fullmatch(p):
+            lib.die(f"config.transfer.allowed_targets 条目不合法: {p}")
+        out.append(p.rstrip("/") or "/")
+    return out
+
+
+def transfer_max_mb() -> int:
+    raw = transfer_cfg().get("max_file_mb") or DEFAULT_TRANSFER_MAX_MB
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        lib.die(f"config.transfer.max_file_mb 必须是数字: {raw}")
+    if v <= 0:
+        lib.die(f"config.transfer.max_file_mb 必须为正数: {v}")
+    return v
+
+
+def _check_source(path: str) -> str:
+    p = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(p) and not os.path.isdir(p):
+        lib.die(f"本地路径不存在或不是普通文件/目录: {path}")
+    for d in _SENSITIVE_SOURCE_DIRS:
+        if p == d or p.startswith(d + os.sep):
+            lib.die(f"禁止上传凭据目录内的文件: {d}")
+    return p
+
+
+def _check_remote(path: str) -> str:
+    if not path.startswith("/") or ".." in path.split("/") or not _PATH_RE.fullmatch(path):
+        lib.die(f"远端路径不合法: {path}")
+    if not any(path == a or path.startswith(a + "/") for a in allowed_targets()):
+        lib.die(f"远端路径不在 config.transfer.allowed_targets 内: {path}")
+    return path.rstrip("/") or "/"
+
+
+def _collect_uploads(local: str, remote_dir: str, recursive: bool) -> list[tuple[str, str]]:
+    src = _check_source(local)
+    dst = _check_remote(remote_dir)
+    pairs: list[tuple[str, str]] = []
+    if os.path.isfile(src):
+        pairs.append((src, dst + "/" + os.path.basename(src)))
+    elif recursive:
+        for root, dirs, files in os.walk(src):
+            dirs.sort()
+            for fn in sorted(files):
+                fpath = os.path.join(root, fn)
+                if os.path.islink(fpath):
+                    continue
+                rel = os.path.relpath(fpath, src).replace(os.sep, "/")
+                pairs.append((fpath, dst + "/" + rel))
+    else:
+        for name in sorted(os.listdir(src)):
+            fpath = os.path.join(src, name)
+            if os.path.isfile(fpath) and not os.path.islink(fpath):
+                pairs.append((fpath, dst + "/" + name))
+    if not pairs:
+        lib.die("没有可上传的普通文件")
+    limit = transfer_max_mb() * 1024 * 1024
+    for lp, rp in pairs:
+        _check_remote(rp)
+        if os.path.getsize(lp) > limit:
+            lib.die(f"文件超过 config.transfer.max_file_mb: {lp}")
+    return pairs
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sftp_stat(sftp, path: str):
+    try:
+        return sftp.stat(path)
+    except IOError:
+        return None
+
+
+def _sftp_mkdirs(sftp, remote_file: str) -> None:
+    current = ""
+    for part in [p for p in posixpath.dirname(remote_file).split("/") if p]:
+        current += "/" + part
+        info = _sftp_stat(sftp, current)
+        if info is None:
+            sftp.mkdir(current)
+        elif not stat.S_ISDIR(info.st_mode):
+            lib.die(f"远端路径不是目录，无法创建目标: {current}")
+
+
+def _remote_sha256(path: str) -> str:
+    res = lib.run_on_bastion("sha256sum", path, timeout=write_timeout(), check=False)
+    if res.returncode != 0:
+        return ""
+    parts = (res.stdout or "").split()
+    return parts[0] if parts else ""
+
+
+def _log_transfer(records: list[dict]) -> None:
+    path = os.path.join(backup_dir(), "transfers.jsonl")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    os.chmod(path, 0o600)
+
+
 # ----------------------------- channels -----------------------------
 def preflight_connection() -> None:
     """Fail fast with NEEDS_MANUAL_AUTH before any backup/write is attempted."""
@@ -1164,6 +1303,96 @@ def cmd_db(args) -> int:
     return 0
 
 
+def cmd_file(args) -> int:
+    pairs = _collect_uploads(args.local, args.remote_dir, args.recursive)
+    planned_tier = "T2U" if args.overwrite else "T1"
+    enforce_tier(planned_tier, args.confirm, args.confirm_by)
+    if args.dry_run:
+        print(f"plan: channel=file tier={planned_tier} rule=file-transfer")
+        for lp, rp in pairs:
+            print(f"upload: {lp} -> {rp} ({os.path.getsize(lp)} bytes)")
+        print("  dry-run 不连接，目标是否已存在未探测；覆盖时实际层级可能升为 T2U")
+        print("status=DRY_RUN msg=仅输出计划，未连接、未备份、未执行")
+        return 0
+
+    preflight_connection()
+    conn = lib.load_connection()
+    target = lib.bastion_target(conn)
+    try:
+        client = lib.get_client(target, timeout=conn.connect_timeout)
+    except lib.HostKeyChanged as exc:
+        print(f"status=HOST_KEY_CHANGED host={target} got={exc.got} expected={exc.expected}")
+        print("  请带外核实新指纹后由本人在终端执行 setup_ssh.py trust-host")
+        return 1
+    except (lib._AuthFailure, lib._ConnFailure) as exc:
+        print(f"status=NEEDS_MANUAL_AUTH bastion={conn.bastion_host} ({exc})")
+        print("  请运行: python3 scripts/setup_ssh.py local")
+        return 1
+
+    sftp = client.open_sftp()
+    records: list[dict] = []
+    try:
+        existing = []
+        for _lp, rp in pairs:
+            if _sftp_stat(sftp, rp) is not None:
+                existing.append(rp)
+        if existing and not args.overwrite:
+            print(f"status=TARGET_EXISTS msg=远端已存在且未授权覆盖: {existing[0]}")
+            print("  如需覆盖请加 --overwrite --confirm --confirm-by <授权人>")
+            return 1
+        tier = "T2U" if existing else "T1"
+        enforce_tier(tier, args.confirm, args.confirm_by)
+
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backups: dict[str, str] = {}
+        for rp in existing:
+            bak = os.path.join(backup_dir(), f"{ts}-file-{_slug(rp)}.bak")
+            sftp.get(rp, bak)
+            header = _header("file", f"upload {rp}", "file-transfer", tier,
+                             args.confirm_by,
+                             [{"kind": "bastion", "name": rp, "ns": ""}])
+            _write_backup(bak + ".hdr", header, "remote file before overwrite")
+            backups[rp] = bak
+            print(f"backup={bak}")
+
+        for lp, rp in pairs:
+            digest = _sha256_file(lp)
+            try:
+                _sftp_mkdirs(sftp, rp)
+                sftp.put(lp, rp)
+            except Exception as exc:
+                print(f"status=WRITE_FAILED msg=上传失败 {rp}: {exc}")
+                return 1
+            got = _remote_sha256(rp)
+            if got != digest:
+                if rp in backups:
+                    sftp.put(backups[rp], rp)
+                    note = "已用备份还原"
+                else:
+                    try:
+                        sftp.remove(rp)
+                    except IOError:
+                        pass
+                    note = "已删除本次自建文件"
+                print(f"status=VERIFY_FAIL msg=sha256 不一致 {rp}: "
+                      f"local={digest} remote={got}；{note}")
+                return 1
+            print(f"uploaded: {rp} sha256={digest}")
+            records.append({
+                "timestamp": _now_iso(), "channel": "file", "tier": tier,
+                "local": lp, "remote": rp, "bytes": os.path.getsize(lp),
+                "sha256": digest, "confirm_by": args.confirm_by,
+                "backup": backups.get(rp, ""),
+            })
+    finally:
+        sftp.close()
+
+    if records:
+        _log_transfer(records)
+    print(f"status=WRITE_APPLIED tier={tier} rule=file-transfer uploaded={len(records)}")
+    print("  复验: 已逐文件比对 sha256；覆盖场景的备份在 backup_dir")
+    return 0
+
 # ----------------------------- rollback -----------------------------
 _HEADER_KV_RE = re.compile(r"^# ([a-z_]+): (.*)$", re.M)
 _TARGET_RE = re.compile(r"^# target: kind=(\S+) name=(\S+) ns=(\S*)( absent=true)?$",
@@ -1314,6 +1543,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--snapshot", default="",
                    help="强制：写前只读 SELECT 快照，输出存入备份目录")
 
+    p = sub.add_parser("file",
+                       help="本机文件/目录上传到跳板机（目标受 config.transfer.allowed_targets 收敛）")
+    p.add_argument("local", help="本机文件或目录（目录默认非递归）")
+    p.add_argument("remote_dir", help="跳板机目标目录")
+    p.add_argument("--overwrite", action="store_true",
+                   help="覆盖已存在目标（T2U，需 --confirm，先下载备份）")
+    p.add_argument("--recursive", action="store_true", help="目录递归上传")
+
     p = sub.add_parser("rollback",
                        help="按备份文件回滚（kubectl 通道自动；node/db 提示手工）")
     p.add_argument("file", help="apply.py 产出的备份文件（须在 backup_dir 内）")
@@ -1325,7 +1562,7 @@ def _locate_channel(raw: list[str]) -> tuple[int, str | None]:
     i = 0
     while i < len(raw):
         t = raw[i]
-        if t in ("kubectl", "node", "db", "rollback"):
+        if t in ("kubectl", "node", "db", "file", "rollback"):
             return i, t
         if t == "--confirm-by":
             i += 2
@@ -1371,6 +1608,8 @@ def main() -> int:
         if args.database and not _TABLE_RE.fullmatch(args.database):
             lib.die(f"--database 不合法: {args.database}")
         return cmd_db(args)
+    if args.channel == "file":
+        return cmd_file(args)
     return cmd_rollback(args)
 
 

@@ -1,9 +1,9 @@
 ---
 name: troubleshooting
-description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配/跳板机换密钥后免密失败（HOST_KEY_CHANGED / trust-host）；或要求执行集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求），即使用户没明确说 troubleshooting。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
+description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配/跳板机换密钥后免密失败（HOST_KEY_CHANGED / trust-host）；或要求执行集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求），或要求把本机文件/目录上传到跳板机，即使用户没明确说 troubleshooting。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
 metadata:
   agent_created: true
-  version: "11"
+  version: "12"
 ---
 
 # Troubleshooting
@@ -14,7 +14,7 @@ metadata:
 
 - **依赖**：`python3`（≥3.8）、`PyYAML`、`paramiko`、`git`。跳板机上的 `kubectl` **可选**（仅 pods/logs/events 与按节点名解析需要；节点通道可传 IP 或配 `conn.node_ips` 映射绕过，host 通道走直连隧道，均不需 kubectl）。SSH 传输用 Paramiko（纯 Python，不依赖本机 OpenSSH，因此没有 Windows `ControlMaster`/`ControlPath` 的 `getsockname failed` 问题）；节点跳转仍在跳板机上用 `ssh`。排查脚本均为只读 Python（配置用 PyYAML 解析）；**运行期唯一写操作入口是 `scripts/apply.py`**（白名单 + 授权分层 + 强制先备份），复验用 `scripts/verify.py`（PASS/FAIL）。
 - **首次配置**：编辑 `config.yaml` 填入 `conn`（跳板机地址：`public-ip` 与 `private-ip` 至少一个；**配了公网就优先走公网**，纯内网可不配公网或把它填成同一内网地址；SSH 用户默认 `root`）、`codehub`（组件→本地仓库路径，map 形式可带 `aliases`/`selector`）、`worktree.workdir`（版本 worktree 目录）。可选覆盖键：`conn.user` / `conn.namespace` / `conn.context` / `conn.scan_dirs`（详见 per-skill README）。**跳板机认证不写密码/密钥**，走公钥免密（见下 `setup_ssh.py`）；**只有**连非集群机器的 host 通道允许在 `conn.sshpassword`（共享密码列表，按顺序逐个尝试）写明文密码——该文件不入库（仓库只提交 `config.yaml.example` 模板），权限建议 600；特定机器需定制 user/port 时再用 `conn.host_credentials.<host>` 覆盖。**首次免密用 `scripts/setup_ssh.py`**：`local`（本机→跳板机）/ `bastion`（跳板机→节点）/ `status`（体检），另有 `export-bundle` / `import-bundle` 用于免密凭据的分发与导入，`trust-host` 用于跳板机主机密钥轮换后**人工核实指纹并显式更新信任锚点**，均幂等可重复运行；两类密钥的分发与防覆盖策略见同目录 `README.md` 第 3 节。注意：`setup_ssh.py` 是**配置期**的写工具（由运维人员手动运行，排查过程不要调用它）；**运行期**唯一写操作入口是 `scripts/apply.py`（修复场景，受写命令白名单 / T1/T2R/T2U/T3 授权分层 / 强制先备份三重约束，详见下方「安全红线」）。
-- **环境访问只通过 `scripts/`**：Agent 不得直接执行 `ssh` / `kubectl`；脚本内部已是「连跳板机 → 在跳板机上执行 kubectl / 经跳板机 hop 到节点」，连接信息只来自 `config.conn`，Agent 不得自己拼接 IP 或主机名。**写操作只经 `scripts/apply.py`**（kubectl / node / db 三通道），复验只经 `scripts/verify.py`。详见下方「安全红线」。
+- **环境访问只通过 `scripts/`**：Agent 不得直接执行 `ssh` / `kubectl`；脚本内部已是「连跳板机 → 在跳板机上执行 kubectl / 经跳板机 hop 到节点」，连接信息只来自 `config.conn`，Agent 不得自己拼接 IP 或主机名。**写操作只经 `scripts/apply.py`**（kubectl / node / db / file 四通道；file 为本机→跳板机上传），复验只经 `scripts/verify.py`。详见下方「安全红线」。
 
 ## 场景路由
 
@@ -107,4 +107,5 @@ metadata:
 | BACKUP_FAILED (apply.py) | 备份/快照失败 | **不执行写操作**；排查备份前提后重试 |
 | WRITE_APPLIED / WRITE_FAILED (apply.py) | 写操作成功 / 失败 | 成功即转 verify.py 复验；失败用备份回滚或取证 |
 | ROLLBACK_APPLIED / ROLLBACK_UNSUPPORTED (apply.py) | 回滚完成 / 该通道无自动回滚 | 后者按备份快照手工恢复并记录 |
+| TARGET_EXISTS / VERIFY_FAIL (apply.py file) | 目标已存在未授权覆盖 / 上传后 sha256 不一致 | 覆盖须 `--overwrite --confirm --confirm-by` 且先备份；校验失败已自动回滚 |
 | VERIFY_PASS / VERIFY_FAIL (verify.py) | 复验全部通过 / 存在失败 | FAIL → 回滚 → 再复验；仍 FAIL 停下汇报，不得反复试错 |

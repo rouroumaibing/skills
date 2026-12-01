@@ -40,6 +40,7 @@
    - `remediation.backup_dir`：apply.py 写操作的备份目录（本地，自动创建，权限 700），缺省 `~/.cache/troubleshooting-backup`。
    - `remediation.shared_cluster`：缺省 `true`（fail-safe：按共享/近生产集群处理，T2R 写操作也需 `--confirm` 显式授权；**空值（`shared_cluster:`）与无法识别的值同样按 `true` 处理**）；**独占测试集群必须显式设 `false`** 才放宽为 T2R 先备份后执行。
    - `remediation.write_timeout`：apply.py 写命令/快照的远端执行读超时（秒），缺省 `180`。排查脚本的默认读超时是 `connect_timeout+5`（15s），对 `kubectl delete pod`（优雅等待 30s）这类长写命令会误报失败——写通道单独放大。
+   - `transfer.allowed_targets`：**必填**，远端允许写入的绝对路径前缀列表（未配置则拒绝所有上传）；`transfer.max_file_mb` 单文件大小上限，缺省 1024。file 通道按此收敛，平台无关。
    - `remediation.write_whitelist`：可选，按通道（kubectl/node/db）**整体覆盖**内置写命令白名单（结构化声明条目，非正则；kubectl 条目 `{verb, kind, tier[, sub][, flags]}`、node 条目 `{cmd, tier[, subs]}`、db 条目 `{keyword, tier}`，字段语义见 `scripts/apply.py` 文件头 docstring）。kubectl 条目的 `verb` 与实际命令严格比对（登记 `{verb: delete}` 不会放行 patch/expose 等同形状命令）。T3 反模式（控制面 namespace 删除、`--all` 批量删除、`rm -r`、`DROP DATABASE`/GRANT/REVOKE 等）由脚本内置结构判断兜底拒绝，config 覆盖不影响。
 3. **跳板机不写密码**，认证靠 SSH 公钥免密，用 `scripts/setup_ssh.py` 一键配置（**幂等，可重复运行**；传输用 Paramiko，无需本机 OpenSSH / `~/.ssh/config`）。**例外**：仅 host 通道连非集群机器时，在 `conn.sshpassword` 写共享密码列表（该文件不入库）：
    - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次可能需输入一次跳板机密码（仅交互终端）。
@@ -90,7 +91,7 @@ ssh root@<节点IP> true                             # 验证免密
 ## 5. 安全建议（重要）
 
 ### 只读边界
-- 排查脚本**全部只读**；唯一运行期写入口是 `scripts/apply.py`（kubectl / node / db 三通道）。
+- 排查脚本**全部只读**；唯一运行期写入口是 `scripts/apply.py`（kubectl / node / db / file 四通道；file 为本机→跳板机上传）。
 - **root 不构成只读边界**：跳板机/节点均以 root 登录。建议为跳板机建专用只读账号，或用 `conn.scan_dirs` 把可读范围收窄到业务日志目录。
 - **没有 production 确认门**：只把本 skill 指向开发/测试跳板机；连生产属 T2，调用前请自行确认。
 
@@ -101,6 +102,17 @@ ssh root@<节点IP> true                             # 验证免密
    - kubectl 通道：自动 `get -o yaml`。
    - node / db 通道：强制 `--snapshot` 只读快照，快照目标须与写命令一致——systemctl 写对应同 unit 的 status；文件写对应同路径的 ls/ls -l/cat；db 只认 SELECT/SHOW/DESCRIBE/DESC，快照会话强制只读（psql `default_transaction_read_only=on` / mysql `SESSION TRANSACTION READ ONLY`）。
    - 拒绝真正执行的语句与带副作用函数：`EXPLAIN ANALYZE`，以及 dblink* / pg_terminate / cancel_backend / lo_* / set_config / pg_sleep / advisory lock / COPY 等。
+
+### 文件上传通道（apply.py file）
+```bash
+python3 scripts/apply.py --dry-run file <本机文件或目录> <remote_dir>    # 只出计划，不连接
+python3 scripts/apply.py file <本机文件或目录> <remote_dir>              # 新建目标：T1 直接放行
+python3 scripts/apply.py --confirm --confirm-by <授权人> file <本机文件> <remote_dir> --overwrite
+```
+- 目录默认非递归（只取顶层普通文件），`--recursive` 递归；符号链接跳过；`~/.ssh`、`~/.aws`、`~/.gnupg` 禁作来源。
+- 目标路径必须在 `config.transfer.allowed_targets` 内，本地即拒（不连接）。
+- 覆盖既有目标属 T2U：需 `--confirm` + 先 SFTP 下载原文件到 `backup_dir`（`*.bak` + `*.hdr`），失败则不写；上传后 `sha256sum` 复验，不一致自动还原备份（新建文件则删除）。
+- 每次成功传输追加一条 `backup_dir/transfers.jsonl`（0600）审计记录；`--dry-run` 不连接，目标存在性未探测。
 
 ### 复验与回滚
 - 复验：`scripts/verify.py`，只允许调只读脚本，逐条输出 PASS/FAIL。

@@ -17,3 +17,9 @@ worktree:
   workdir: ~/work/worktree      # 客户报版本时，只读 worktree 的工作目录
 
 troubleshooting-knowledge: ~/skills/troubleshooting-knowledge   # 知识库 skill 目录（可选；河道取水，按 expand 规则展开路径）
+
+# apply.py file 上传通道（本机 -> 跳板机）：未配置则拒绝所有上传
+transfer:
+  allowed_targets:              # 必填：远端允许写入的绝对路径前缀，可多条目
+    - /srv/uploads              # 按实际环境替换，平台无关
+  max_file_mb: 1024             # 单文件大小上限，缺省 1024
