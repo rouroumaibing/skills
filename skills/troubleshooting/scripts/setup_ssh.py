@@ -9,8 +9,9 @@
   2) 跳板机 -> 集群节点      子命令 ``bastion``
   3) 主机密钥轮换后的信任锚点更新 子命令 ``trust-host``（必须显式指纹，
      服务端实时比对后才原子替换缓存条目；绝不自动接受新的主机身份）
-  4) 已核实轮换的一条龙恢复 ``re-enroll``（显式指纹 + 更新锚点 + 输入一次密码
-     注入公钥；绝不跳过带外核实这一信任边界）
+  4) 已核实轮换的一条龙恢复 ``re-enroll``（显式指纹 + 清理该 host 双库旧条目（备份）
+     + 更新锚点 + 输入一次密码注入公钥；绝不跳过带外核实这一信任边界；
+     成功只打印一行 status=REENROLLED ... success）
   5) 按 host 清理过期主机密钥 ``clear-known-hosts``（系统 + skill 缓存双库精确匹配，
      默认 dry-run，显式 --confirm 才写盘，删前备份；不支持批量清空全部主机）
   6) 对端重装后的完整重建 ``reinstall``：检测到主机密钥变化即清理该 host 双库旧条目、
@@ -41,7 +42,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import getpass
+import io
 import hashlib
 import os
 import re
@@ -253,14 +256,13 @@ def diagnose_host_key(target: str, *, timeout: int = 15) -> tuple:
 
 
 def report_host_key_changed(target: str, trusted: str, live: str) -> None:
-    """Emit the dedicated status and the ONLY supported recovery path."""
+    """输出精简状态与唯一恢复命令，运维直接复制即可。
+
+    trusted 仅为兼容既有调用点保留在签名里；打印内容刻意最小化——运维只需要
+    一条可执行的命令，不需要指纹明细或备选路径。
+    """
     print(f"status=HOST_KEY_CHANGED host={target}")
-    print(f"  已信任指纹: {trusted}")
-    print(f"  当前指纹:   {live}")
-    print("  确认对端为合法重装后，可在自己终端一条命令重建（自动重新信任 + 输一次密码注入公钥）:")
-    print(f"  python3 scripts/setup_ssh.py reinstall --confirm")
-    print("    （该命令不核对指纹，仅保留当前指纹供留档；如要保留带外核实这道防线，改用:）")
-    print(f"    python3 scripts/setup_ssh.py re-enroll --fingerprint {live}")
+    print(f"重建免密：python3 scripts/setup_ssh.py re-enroll --fingerprint {live}")
 
 
 def report_banner_failure(target: str, exc: BaseException) -> None:
@@ -293,10 +295,9 @@ def _connect(target: str, *, timeout: int = 15, allow_interactive: bool = True):
         _close(client)
         if not (allow_interactive and sys.stdin.isatty()):
             return None
-        info(f"       首次配置：请输入 {target} 的登录密码（仅这一次，之后免密）")
         client = lib.make_ssh_client()
         try:
-            password = getpass.getpass(f"密码 {target}: ")
+            password = getpass.getpass(f"建立免密：请输入 {target} 的登录密码（仅这一次）: ")
             lib.connect_client(client, target, password=password, timeout=timeout)
             return client
         except paramiko.AuthenticationException:
@@ -472,14 +473,18 @@ def cmd_local(args) -> None:
         warn(f"[verify] status=NEEDS_MANUAL_AUTH 仍无法免密登录 {target}；请在交互终端重跑 local。")
 
 
-def cmd_trust_host(args) -> None:
+def cmd_trust_host(args, *, allow_clear_stale: bool = False,
+                   quiet: bool = False) -> None:
     """Replace the bastion trust anchor ONLY after an explicit fingerprint match.
 
     Non-interactive callers must pass --fingerprint. The supplied value is
     compared to the key actually served by the target at this moment, so a
-    stale/typo'd value can never install a new anchor. The user's real
-    known_hosts is never rewritten: a stale entry there is reported and the
-    operator must handle it personally.
+    stale/typo'd value can never install a new anchor. By default the user's
+    real known_hosts is never rewritten: a stale entry is reported and the
+    operator handles it personally. ``allow_clear_stale`` is an internal flag
+    for ``re-enroll``: after the fingerprint matches, stale entries for this
+    host in BOTH stores are cleared (precise match, backed up). ``quiet``
+    suppresses the trailing safety warning when the caller already handled it.
     """
     conn = load_connection()
     target = _resolve_bastion_target(args.host)
@@ -496,7 +501,7 @@ def cmd_trust_host(args) -> None:
 
     stale_system = {fp for fp, labels in cached.items()
                     if "system" in labels and fp != live}
-    if stale_system:
+    if stale_system and not allow_clear_stale:
         print(f"status=HOST_KEY_CHANGED host={target}")
         print(f"  旧指纹仍在用户 ~/.ssh/known_hosts: {', '.join(sorted(stale_system))}")
         print("  本工具不改写用户 known_hosts；请本人核实后手动清理该条目再重试。")
@@ -522,6 +527,12 @@ def cmd_trust_host(args) -> None:
     except FileNotFoundError:
         old_lines = []
     token = _host_token(target)
+    if stale_system and allow_clear_stale:
+        # Fingerprint already verified above — safe to touch the user's file.
+        # Clear this host only, from both stores, with a backup of each.
+        for p in (os.path.expanduser("~/.ssh/known_hosts"), skill_hosts):
+            _clear_one_known_hosts(p, token,
+                                   backup_dir=os.path.join(kh_dir, "backups"))
     kept = []
     for line in old_lines:
         stripped = line.strip()
@@ -541,25 +552,34 @@ def cmd_trust_host(args) -> None:
     os.chmod(skill_hosts, 0o600)
     print(f"status=HOST_KEY_TRUSTED host={target} "
           f"old={', '.join(sorted(cached)) or '(none)'} new={live}")
-    warn("仅当该指纹来自带外可信渠道时此操作才安全；本工具只更新 skill 缓存，"
-         "不改写用户 known_hosts，也不触碰其他主机条目。")
+    if not quiet:
+        warn("仅当该指纹来自带外可信渠道时此操作才安全；本工具只更新 skill 缓存，"
+             "不改写用户 known_hosts，也不触碰其他主机条目。")
 
 
 def cmd_re_enroll(args) -> None:
     """One-command recovery for a host-key rotation the operator already verified.
 
-    The trust check is deliberately reused from ``trust-host``: there is no
-    path through this command that installs a new anchor without an explicitly
-    supplied fingerprint matching the live server. Only after that succeeds do
-    we run the normal ``local`` enrollment (TTY => one password prompt, then
-    idempotent public-key append and verification).
+    The trust check is deliberately reused from ``trust-host``: no anchor is
+    installed without an explicitly supplied fingerprint matching the live
+    server. After that check passes, stale entries for this host are cleared
+    from both stores (precise match, backed up), then ``local`` enrolls the key
+    (TTY => one password prompt). Sub-step chatter is captured and, on success,
+    replaced by a single ``status=REENROLLED ... success`` line; on failure the
+    captured output is replayed for diagnosis.
     """
     conn = load_connection()
     target = lib.bastion_target(conn, conn.public_ip)
-    info(f"[re-enroll] 目标 {target}：先用带外核实的指纹更新信任锚点")
-    cmd_trust_host(argparse.Namespace(host=None, fingerprint=args.fingerprint))
-    info("[re-enroll] 信任锚点就绪，继续本机免密配置（交互终端会询问一次密码）…")
-    cmd_local(argparse.Namespace())
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        cmd_trust_host(argparse.Namespace(host=None, fingerprint=args.fingerprint),
+                       allow_clear_stale=True, quiet=True)
+        cmd_local(argparse.Namespace())
+    text = buf.getvalue()
+    if "status=LOCAL_OK" in text:
+        print(f"status=REENROLLED host={target} success 免密已重建")
+    else:
+        sys.stdout.write(text)
 
 
 def cmd_reinstall(args) -> None:

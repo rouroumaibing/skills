@@ -67,8 +67,8 @@ metadata:
 - 状态码为 `NEEDS_MANUAL_AUTH`、`HOP_FAIL`、`HOST_KEY_CHANGED`、`SSH_BANNER_FAILED` 时：**只提示用户在自己终端手动执行对应命令，然后等待**，不得自行重试绕过。
 - `KNOWN_HOSTS_CLEARED` 来自用户本人执行的 `clear-known-hosts`：Agent 不得代为删除 `known_hosts` 条目、不得批量清空；只按 host 精确清理，且需用户显式 `--confirm`。
 - `SSH_BANNER_FAILED` 是**认证前阶段失败**（TCP 已连，服务端未发 SSH banner）：不得提示用户输入密码、重跑 `local` 或更新主机信任锚点——这些都不可能解决；只提示核对服务端 sshd 是否运行、端口是否正确、前端转发/访问控制是否放通本机来源。
-- 主机密钥变更（`HOST_KEY_CHANGED`）是**信任锚点事件，不是认证问题**：Agent 不得代为执行 `trust-host` / `re-enroll` / `reinstall`、不得改 `known_hosts`、不得让用户反复输入密码。默认恢复路径由用户带外核实指纹后本人运行 `python3 scripts/setup_ssh.py re-enroll --fingerprint <新指纹>`，保留 MITM 防线。
-- 用户若明确表示「对端已重装、不想带外核实」，可引导其本人在交互终端运行 `python3 scripts/setup_ssh.py reinstall --confirm`（先看 `--dry-run` 计划）：该命令清理该 host 双库旧条目（备份）→ 以服务端当前指纹**自动重新锚定** → 输一次密码注入公钥。**这是主动放弃带外核实的 MITM 防线**，Agent 只提示不代跑，且不得替用户断言对端合法。
+- 主机密钥变更（`HOST_KEY_CHANGED`）是**信任锚点事件，不是认证问题**：Agent 不得代为执行 `trust-host` / `re-enroll` / `reinstall`、不得改 `known_hosts`、不得让用户反复输入密码。只提示一行 `重建免密：python3 scripts/setup_ssh.py re-enroll --fingerprint <当前指纹>`，由用户带外核实后本人运行，保留 MITM 防线。
+- `reinstall` 仍作为显式专家命令保留（用户主动问起时才说明）：`python3 scripts/setup_ssh.py reinstall [--dry-run] [--confirm]` 清理该 host 双库旧条目（备份）→ 以服务端当前指纹自动重新锚定 → 输一次密码注入公钥；**放弃带外核实的 MITM 防线**。它不在 `HOST_KEY_CHANGED` 默认提示里出现，Agent 不主动推荐、不代跑、不替用户断言对端合法。
 - 节点日志（`node-log` / `node-journal`）依赖跳板机对节点的免密；若 `HOP_FAIL`，只提示用户在跳板机侧配置对该节点的免密（`ssh root@<node>`），Agent 不自行处理密钥分发。节点命令的 `<node>` 可直接传 IP 或走 `conn.node_ips` 映射，无需 kubectl 解析。
 - **host 通道**（`logs.py host-exec` / `host-log`）：经跳板机 direct-tcpip 隧道在本机与任意非集群机器建立端到端 SSH，凭据来自 `config.conn.sshpassword` 共享列表（按顺序逐个尝试）或 `config.conn.host_credentials.<host>` 按机器覆盖（支持明文密码，仅本地 config）。host 严格校验、命令走与 node-exec 相同的只读白名单（含 tcpdump 约束）；密码不回显、不进任何 status/日志。该通道是**只读诊断**，不接入 apply.py 写通道。
 - **本 skill 没有 production 确认门（protected）**：排查脚本只读，但跳板机/节点均以 `root` 登录，`root` 本身不构成只读边界。请只把它指向开发/测试跳板机；若必须连生产，调用前请自行确认（**连生产属 T2「显式确认后放行」，非 T3 禁止**）。节点日志路径若指向软链接，`root` 下 `tail` 会跟随链接读到目录外文件，脚本已在节点上 `readlink -f` 解析真实路径后重新校验扫描目录集；读取目录集外路径属显式越界（`--any-path`），请确认可信。
@@ -90,7 +90,8 @@ metadata:
 | NEEDS_MANUAL_AUTH | 本机到跳板机认证被拒 / 未免密（**不含**主机密钥变更、banner 阶段失败） | 提示用户运行 `python3 scripts/setup_ssh.py local`，等待 |
 | SSH_BANNER_FAILED | TCP 已连但服务端在认证前未发送 SSH banner（密钥交换都没开始） | 不提示输入密码；提示在服务端核对 sshd、监听端口、前端转发/访问控制，等待恢复后重跑 `local` |
 | KNOWN_HOSTS_CLEARED / ALREADY_CLEAR / DRY_RUN (clear-known-hosts) | 已按单个 host 清理两处旧条目 / 无需清理 / 仅输出计划未写盘 | 先 `--dry-run` 复核，再由用户本人加 `--confirm`；Agent 不代删、不支持批量清空全部主机；备份路径会回显 |
-| HOST_KEY_CHANGED | 跳板机主机密钥变更：已信任指纹与服务端当前指纹不一致 | 输出旧/新指纹与两条路径：默认 `re-enroll --fingerprint <新指纹>`（带外核实，保留防线）；用户明确不想核实时 `reinstall --confirm`（自动重新信任，放弃防线）。Agent 不代跑、不改 known_hosts |
+| HOST_KEY_CHANGED | 跳板机主机密钥变更：已信任指纹与服务端当前指纹不一致 | 只输出一行 `重建免密：python3 scripts/setup_ssh.py re-enroll --fingerprint <当前指纹>`（带外核实，保留防线），不打印指纹明细或 reinstall 提示。Agent 只提示该命令、不代跑、不改 known_hosts |
+| REENROLLED | re-enroll 成功：指纹核实通过后已清理该 host 双库旧条目（备份）、重建锚点并重新注入公钥 | 成功信号，无需用户再做任何事；Agent 不代跑 re-enroll，也不替用户断言对端合法 |
 | REINSTALL_DRY_RUN / HOST_KEYS_CLEARED / RETRUSTED | reinstall 的计划 / 已清旧条目 / 已重建锚点 | 由用户本人在交互终端执行；默认 dry-run，显式 --confirm 才写盘；Agent 不代跑、不替用户确认对端合法 |
 | KUBECTL_OK / KUBECTL_UNAVAILABLE | kubectl 可用 / 不可用或未安装（后者**警告非失败**） | OK 照常用；UNAVAILABLE 时 pod 类命令与按节点名解析不可用，节点通道传 IP 或用 `conn.node_ips`、host 通道走隧道均照常 |
 | UNKNOWN_COMPONENT | 组件名不在 config.codehub | 展示 known 列表，请用户选 |
