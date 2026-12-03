@@ -1144,14 +1144,26 @@ def _log_transfer(records: list[dict]) -> None:
 
 # ----------------------------- channels -----------------------------
 def preflight_connection() -> None:
-    """Fail fast with NEEDS_MANUAL_AUTH before any backup/write is attempted."""
+    """Fail fast before any backup/write; keep auth and pre-auth failures distinct."""
     conn = lib.load_connection()
     target = lib.bastion_target(conn)
-    if lib.run_ssh(target, "true", timeout=conn.connect_timeout,
-                   check=False).returncode != 0:
+    result = lib.run_ssh(target, "true", timeout=conn.connect_timeout,
+                         check=False)
+    if result.returncode == 0:
+        return
+    status = getattr(result, "failure_status", "NEEDS_MANUAL_AUTH")
+    if status == "SSH_BANNER_FAILED":
+        print(f"status=SSH_BANNER_FAILED host={target}")
+        print("  SSH 服务端未在认证前发送 banner；输入密码/重跑 local 无法解决。")
+        print("  请核对服务端 sshd 是否运行、端口是否正确、"
+              "前端转发或访问控制是否放通本机来源。")
+    elif status == "HOST_KEY_CHANGED":
+        print(f"status=HOST_KEY_CHANGED host={target}")
+        print("  请带外核实新指纹后由本人在终端执行 setup_ssh.py trust-host")
+    else:
         print(f"status=NEEDS_MANUAL_AUTH bastion={conn.bastion_host}")
         print("  请运行: python3 scripts/setup_ssh.py local （然后等待，勿自行重试）")
-        sys.exit(1)
+    sys.exit(1)
 
 
 def cmd_kubectl(args) -> int:
@@ -1323,6 +1335,10 @@ def cmd_file(args) -> int:
     except lib.HostKeyChanged as exc:
         print(f"status=HOST_KEY_CHANGED host={target} got={exc.got} expected={exc.expected}")
         print("  请带外核实新指纹后由本人在终端执行 setup_ssh.py trust-host")
+        return 1
+    except lib.BannerFailure as exc:
+        print(f"status=SSH_BANNER_FAILED host={target} ({exc})")
+        print("  SSH 服务端未在认证前发送 banner；输入密码/重跑 local 无效。")
         return 1
     except (lib._AuthFailure, lib._ConnFailure) as exc:
         print(f"status=NEEDS_MANUAL_AUTH bastion={conn.bastion_host} ({exc})")

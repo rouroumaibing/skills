@@ -43,10 +43,13 @@
    - `transfer.allowed_targets`：**必填**，远端允许写入的绝对路径前缀列表（未配置则拒绝所有上传）；`transfer.max_file_mb` 单文件大小上限，缺省 1024。file 通道按此收敛，平台无关。
    - `remediation.write_whitelist`：可选，按通道（kubectl/node/db）**整体覆盖**内置写命令白名单（结构化声明条目，非正则；kubectl 条目 `{verb, kind, tier[, sub][, flags]}`、node 条目 `{cmd, tier[, subs]}`、db 条目 `{keyword, tier}`，字段语义见 `scripts/apply.py` 文件头 docstring）。kubectl 条目的 `verb` 与实际命令严格比对（登记 `{verb: delete}` 不会放行 patch/expose 等同形状命令）。T3 反模式（控制面 namespace 删除、`--all` 批量删除、`rm -r`、`DROP DATABASE`/GRANT/REVOKE 等）由脚本内置结构判断兜底拒绝，config 覆盖不影响。
 3. **跳板机不写密码**，认证靠 SSH 公钥免密，用 `scripts/setup_ssh.py` 一键配置（**幂等，可重复运行**；传输用 Paramiko，无需本机 OpenSSH / `~/.ssh/config`）。**例外**：仅 host 通道连非集群机器时，在 `conn.sshpassword` 写共享密码列表（该文件不入库）：
-   - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次可能需输入一次跳板机密码（仅交互终端）。
+   - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次可能需输入一次跳板机密码（仅交互终端）。若服务端在认证前不发 SSH banner，单独报 `status=SSH_BANNER_FAILED`，不会误报需输密码。
    - `python3 scripts/setup_ssh.py bastion`：跳板机 → 节点。在跳板机上确保共用密钥存在，并把其公钥**追加**到各节点（缺省用 `kubectl` 自动发现，或 `--nodes <ip...>` 指定）。
    - `python3 scripts/setup_ssh.py status`：体检当前免密状态（本机密钥 / 到跳板机 / 到节点）。
-   - `python3 scripts/setup_ssh.py trust-host --fingerprint <新指纹>`：跳板机重装/迁移导致主机密钥变更后，人工核实新指纹并显式更新信任锚点；指纹须与服务端实时密钥严格相等，脚本绝不自动接受变更，也不改写用户 `~/.ssh/known_hosts`。
+   - `python3 scripts/setup_ssh.py trust-host --fingerprint <新指纹>`：跳板机重装/迁移导致主机密钥变更后，人工核实新指纹并显式更新信任锚点；指纹须与服务端实时密钥严格相等，脚本绝不自动接受变更，也不改写用户 `~/.ssh/known_hosts`（唯一例外是用户本人显式执行 `clear-known-hosts --confirm`，且只删指定 host 的条目）。
+   - `python3 scripts/setup_ssh.py re-enroll --fingerprint <新指纹>`：**已带外核实**指纹后，一条命令完成「更新信任锚点 → 交互终端输入一次密码 → 幂等注入公钥 → 验证免密」。等价于依次跑 `trust-host` 与 `local`，但不用手动衔接；核实指纹这一步不可省略，工具不会自动接受新的主机身份。
+   - `python3 scripts/setup_ssh.py clear-known-hosts --host user@host[:port] [--dry-run] [--confirm]`：按 host **精确**清理用户 `~/.ssh/known_hosts` 与 skill 缓存中该主机的旧条目（同时支持非 22 端口的 `[host]:port` 写法）。默认只输出计划，必须显式 `--confirm` 才写盘，删前自动备份到 skill 缓存的 `backups/`。不做子串匹配、不碰其他主机、不支持批量清空。
+   - `python3 scripts/setup_ssh.py reinstall [--dry-run] [--confirm]`：**对端重装后**一条命令重建信任与免密：清理该 host 双库旧条目（备份）→ 以服务端当前指纹自动重新锚定 → 输一次密码注入公钥并验证。**不核对指纹**（指纹仅打印留档）——与 `re-enroll` 相比主动放弃带外核实这道 MITM 防线，仅在能确认对端合法时使用。默认 dry-run，必须显式 `--confirm` 才写盘。
    - `python3 scripts/setup_ssh.py --help`：查看全部子命令（含 `export-bundle` / `import-bundle`）。
 
 ## 3. 免密模型与分发
@@ -62,7 +65,8 @@
 - 密钥**只生成不覆盖**：已存在则跳过；若只有公钥没有私钥，报错退出而不重新生成（避免与已分发公钥失配）。
 - `authorized_keys` **只追加不覆写**：用 `grep -qxF` 按整行去重后再追加；重复运行不产生重复行，也不清掉别人的密钥。
 - **主机密钥校验**（Paramiko）：未知主机按 `accept-new` 接受并记录到 skill 本地缓存 `~/.cache/troubleshooting/known_hosts`；**已存主机密钥变更则拒绝**（`BadHostKeyException`），不静默信任。
-- **合法轮换（跳板机重装/迁移）**：这是信任锚点事件，不是认证失败——脚本输出 `status=HOST_KEY_CHANGED` 及旧/新指纹，**不会**提示用户反复输密码。恢复路径只有一条：运维带外核实新指纹（云控制台 / VNC / 同事），然后本人在终端运行 `setup_ssh.py trust-host --fingerprint <新指纹>`。该命令实时取服务端密钥与所传指纹严格比对，原子替换缓存中该 `host:port` 条目（其他主机与注释保留、权限 600）；无指纹的交互终端会询问，非交互终端直接拒绝。若旧指纹仍在用户 `~/.ssh/known_hosts`，脚本报告后退出，由用户本人清理——工具不改写该文件。
+- **合法轮换（跳板机重装/迁移）**：这是信任锚点事件，不是认证失败——脚本输出 `status=HOST_KEY_CHANGED` 及旧/新指纹，**不会**提示用户反复输密码。**两条恢复路径**：① 默认 `re-enroll --fingerprint <新指纹>`（或只改锚点的 `trust-host`）：运维带外核实新指纹（云控制台 / VNC / 同事），工具实时取服务端密钥严格比对后原子替换缓存条目，旧指纹仍在系统 `known_hosts` 时会提示本人先 `clear-known-hosts`；② 用户明确不想带外核实时 `reinstall --confirm`：自动清理该 host 双库旧条目（备份）并以当前指纹重新锚定，再输一次密码注入公钥——**放弃 MITM 防线**，只在确认对端合法时用。两者都只动该 `host:port`，不碰其他主机与注释，权限 600。
+- **认证前失败与认证失败分离**：服务端接受 TCP 却未发送 SSH banner 时报 `status=SSH_BANNER_FAILED`（`lib.BannerFailure`），与 `NEEDS_MANUAL_AUTH`、`HOST_KEY_CHANGED` 三者互不包含；此时密钥/密码认证尚未发生，工具不会提示输入密码或改信任锚点，只提示在服务端核对 sshd、端口与前端访问控制。
 - 私钥权限 `600`，`~/.ssh` 目录 `700`；本机无需 `~/.ssh/config` 或 ControlMaster，连接在进程内按 target 缓存复用。
 
 **给同事分发时，拷哪个文件？**

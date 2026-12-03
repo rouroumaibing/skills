@@ -283,11 +283,12 @@ class _Result:
     """CompletedProcess-like shim so callers keep using .returncode/.stdout/.stderr."""
 
     def __init__(self, returncode: int, stdout: str = "", stderr: str = "",
-                 duration: float = 0.0):
+                 duration: float = 0.0, failure_status: str = ""):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
         self.duration = duration  # seconds; 0.0 for paths that never executed
+        self.failure_status = failure_status  # e.g. SSH_BANNER_FAILED / NEEDS_MANUAL_AUTH
 
 
 class _AuthFailure(Exception):
@@ -296,6 +297,20 @@ class _AuthFailure(Exception):
 
 class _ConnFailure(Exception):
     """Raised when a target cannot be reached."""
+
+
+class BannerFailure(_ConnFailure):
+    """Server closed the connection before sending the SSH banner.
+
+    This happens before key exchange and authentication. No password, key,
+    or trust-anchor change can fix it, so callers must never collapse it
+    into NEEDS_MANUAL_AUTH.
+    """
+
+
+def is_banner_failure(exc: BaseException) -> bool:
+    """True when paramiko failed while reading the initial SSH banner."""
+    return isinstance(exc, paramiko.SSHException) and "banner" in str(exc).lower()
 
 
 class HostKeyChanged(_ConnFailure):
@@ -488,7 +503,9 @@ def get_client(target: str, *, timeout: int | None = None) -> "paramiko.SSHClien
             host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)")
     except (paramiko.SSHException, socket.timeout, OSError) as exc:
         _safe_close(client)
-        raise _ConnFailure(str(exc))
+        if is_banner_failure(exc):
+            raise BannerFailure(str(exc)) from exc
+        raise _ConnFailure(str(exc)) from exc
     # Keep the transport alive across long diagnosis sessions: idle NAT
     # gateways would otherwise drop the connection between commands.
     transport = client.get_transport()
@@ -552,7 +569,7 @@ def run_ssh(target: str, remote_command: str, *, timeout: int = DEFAULT_CONNECT_
         if check:
             die(f"无法免密登录 {target}（NEEDS_MANUAL_AUTH）；"
                 "请先在终端完成免密配置（setup_ssh.py local）")
-        return _Result(255)
+        return _Result(255, failure_status="NEEDS_MANUAL_AUTH")
     except HostKeyChanged as exc:
         # NEVER collapse this into NEEDS_MANUAL_AUTH: more passwords cannot fix
         # a rejected server identity. Point at the explicit, human-confirmed
@@ -564,12 +581,22 @@ def run_ssh(target: str, remote_command: str, *, timeout: int = DEFAULT_CONNECT_
             "`setup_ssh.py trust-host --fingerprint <新指纹>`\n")
         if check:
             die(f"HOST_KEY_CHANGED host={target} got={exc.got} expected={exc.expected}")
-        return _Result(255)
+        return _Result(255, failure_status="HOST_KEY_CHANGED")
+    except BannerFailure as exc:
+        # NEVER collapse this into NEEDS_MANUAL_AUTH: the server never reached
+        # the auth stage, so another password cannot possibly help.
+        sys.stderr.write(f"warn: SSH_BANNER_FAILED {target}: {exc}\n")
+        sys.stderr.write(
+            "warn: SSH 服务端未在认证前发送 banner；输入密码/重跑 local 无效。"
+            "请核对服务端 sshd、端口与前端访问控制\n")
+        if check:
+            die(f"SSH_BANNER_FAILED host={target}: {exc}")
+        return _Result(255, failure_status="SSH_BANNER_FAILED")
     except _ConnFailure as exc:
         sys.stderr.write(f"warn: 连接失败 {target}: {exc}\n")
         if check:
             die(f"连接失败 {target}: {exc}")
-        return _Result(255)
+        return _Result(255, failure_status="CONN_FAILED")
 
     attempts = 0
     while True:

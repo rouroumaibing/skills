@@ -1,6 +1,6 @@
 ---
 name: troubleshooting
-description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配/跳板机换密钥后免密失败（HOST_KEY_CHANGED / trust-host）；或要求执行集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求），或要求把本机文件/目录上传到跳板机，即使用户没明确说 troubleshooting。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
+description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配、跳板机换密钥后免密失败、HOST_KEY_CHANGED、trust-host、上传文件到跳板机、本机文件传到跳板机、apply.py file。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；也覆盖集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求）与本机文件/目录上传到跳板机，即使用户没明说 troubleshooting。免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
 metadata:
   agent_created: true
   version: "12"
@@ -64,8 +64,11 @@ metadata:
 - 节点日志仅允许读取 `config.conn.scan_dirs`（缺省 `/var/log`、`/var/log/pods`、`/var/log/containers`、`/data/logs`；`/var/lib/kubelet` 含节点 pki 私钥，刻意不进缺省集）下的路径，且带尾斜杠校验防目录前缀绕过；`--any-path` 是唯一显式越界开关，用时必回显告警（可审计，不静默）。
 - `node-exec` 只放行按场景（node/network/pod）白名单化的只读诊断命令；`nsenter-net` 为复合门（纯数字 PID + network 白名单内部命令，`-t <pid> -n` 构型由脚本拼装），用于容器网络命名空间内的只读取证。
 - 不得读取 `~/.ssh/` 下的任何内容。
-- 状态码为 `NEEDS_MANUAL_AUTH`、`HOP_FAIL`、`HOST_KEY_CHANGED` 时：**只提示用户在自己终端手动执行对应命令，然后等待**，不得自行重试绕过。
-- 主机密钥变更（`HOST_KEY_CHANGED`）是**信任锚点事件，不是认证问题**：Agent 不得代为执行 `trust-host`、不得改 `known_hosts`、不得让用户反复输入密码。新指纹必须由用户带外核实（云控制台 / VNC / 运维同事）后本人确认。
+- 状态码为 `NEEDS_MANUAL_AUTH`、`HOP_FAIL`、`HOST_KEY_CHANGED`、`SSH_BANNER_FAILED` 时：**只提示用户在自己终端手动执行对应命令，然后等待**，不得自行重试绕过。
+- `KNOWN_HOSTS_CLEARED` 来自用户本人执行的 `clear-known-hosts`：Agent 不得代为删除 `known_hosts` 条目、不得批量清空；只按 host 精确清理，且需用户显式 `--confirm`。
+- `SSH_BANNER_FAILED` 是**认证前阶段失败**（TCP 已连，服务端未发 SSH banner）：不得提示用户输入密码、重跑 `local` 或更新主机信任锚点——这些都不可能解决；只提示核对服务端 sshd 是否运行、端口是否正确、前端转发/访问控制是否放通本机来源。
+- 主机密钥变更（`HOST_KEY_CHANGED`）是**信任锚点事件，不是认证问题**：Agent 不得代为执行 `trust-host` / `re-enroll` / `reinstall`、不得改 `known_hosts`、不得让用户反复输入密码。默认恢复路径由用户带外核实指纹后本人运行 `python3 scripts/setup_ssh.py re-enroll --fingerprint <新指纹>`，保留 MITM 防线。
+- 用户若明确表示「对端已重装、不想带外核实」，可引导其本人在交互终端运行 `python3 scripts/setup_ssh.py reinstall --confirm`（先看 `--dry-run` 计划）：该命令清理该 host 双库旧条目（备份）→ 以服务端当前指纹**自动重新锚定** → 输一次密码注入公钥。**这是主动放弃带外核实的 MITM 防线**，Agent 只提示不代跑，且不得替用户断言对端合法。
 - 节点日志（`node-log` / `node-journal`）依赖跳板机对节点的免密；若 `HOP_FAIL`，只提示用户在跳板机侧配置对该节点的免密（`ssh root@<node>`），Agent 不自行处理密钥分发。节点命令的 `<node>` 可直接传 IP 或走 `conn.node_ips` 映射，无需 kubectl 解析。
 - **host 通道**（`logs.py host-exec` / `host-log`）：经跳板机 direct-tcpip 隧道在本机与任意非集群机器建立端到端 SSH，凭据来自 `config.conn.sshpassword` 共享列表（按顺序逐个尝试）或 `config.conn.host_credentials.<host>` 按机器覆盖（支持明文密码，仅本地 config）。host 严格校验、命令走与 node-exec 相同的只读白名单（含 tcpdump 约束）；密码不回显、不进任何 status/日志。该通道是**只读诊断**，不接入 apply.py 写通道。
 - **本 skill 没有 production 确认门（protected）**：排查脚本只读，但跳板机/节点均以 `root` 登录，`root` 本身不构成只读边界。请只把它指向开发/测试跳板机；若必须连生产，调用前请自行确认（**连生产属 T2「显式确认后放行」，非 T3 禁止**）。节点日志路径若指向软链接，`root` 下 `tail` 会跟随链接读到目录外文件，脚本已在节点上 `readlink -f` 解析真实路径后重新校验扫描目录集；读取目录集外路径属显式越界（`--any-path`），请确认可信。
@@ -84,8 +87,11 @@ metadata:
 | 状态 | 含义 | 动作 |
 |---|---|---|
 | BASTION_OK | 跳板机连通（connect.py） | 成功，继续第一段发现 |
-| NEEDS_MANUAL_AUTH | 本机到跳板机未连通 / 未免密（**不含**主机密钥变更） | 提示用户运行 `python3 scripts/setup_ssh.py local`，等待 |
-| HOST_KEY_CHANGED | 跳板机主机密钥变更：已信任指纹与服务端当前指纹不一致 | 输出旧/新指纹；提示用户带外核实后本人运行 `setup_ssh.py trust-host --fingerprint <新指纹>`；Agent 不代跑、不改 known_hosts |
+| NEEDS_MANUAL_AUTH | 本机到跳板机认证被拒 / 未免密（**不含**主机密钥变更、banner 阶段失败） | 提示用户运行 `python3 scripts/setup_ssh.py local`，等待 |
+| SSH_BANNER_FAILED | TCP 已连但服务端在认证前未发送 SSH banner（密钥交换都没开始） | 不提示输入密码；提示在服务端核对 sshd、监听端口、前端转发/访问控制，等待恢复后重跑 `local` |
+| KNOWN_HOSTS_CLEARED / ALREADY_CLEAR / DRY_RUN (clear-known-hosts) | 已按单个 host 清理两处旧条目 / 无需清理 / 仅输出计划未写盘 | 先 `--dry-run` 复核，再由用户本人加 `--confirm`；Agent 不代删、不支持批量清空全部主机；备份路径会回显 |
+| HOST_KEY_CHANGED | 跳板机主机密钥变更：已信任指纹与服务端当前指纹不一致 | 输出旧/新指纹与两条路径：默认 `re-enroll --fingerprint <新指纹>`（带外核实，保留防线）；用户明确不想核实时 `reinstall --confirm`（自动重新信任，放弃防线）。Agent 不代跑、不改 known_hosts |
+| REINSTALL_DRY_RUN / HOST_KEYS_CLEARED / RETRUSTED | reinstall 的计划 / 已清旧条目 / 已重建锚点 | 由用户本人在交互终端执行；默认 dry-run，显式 --confirm 才写盘；Agent 不代跑、不替用户确认对端合法 |
 | KUBECTL_OK / KUBECTL_UNAVAILABLE | kubectl 可用 / 不可用或未安装（后者**警告非失败**） | OK 照常用；UNAVAILABLE 时 pod 类命令与按节点名解析不可用，节点通道传 IP 或用 `conn.node_ips`、host 通道走隧道均照常 |
 | UNKNOWN_COMPONENT | 组件名不在 config.codehub | 展示 known 列表，请用户选 |
 | NO_PODS | selector 没匹配到 pod | `logs`/`pods` 已默认扫描全部 namespace，并**平台无关地**自动尝试通用标签键 `app=`/`k8s-app=`/`component=`，再按 **pod 名称子串**兜底；组件 label 特殊时在 codehub 配 `selector` 覆盖。注意：**托管控制面集群（云厂商托管版）不下发控制面 Pod**，此时 NO_PODS 属真阴性，应改用节点日志或运行时实验取证 |

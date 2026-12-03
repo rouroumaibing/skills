@@ -31,6 +31,11 @@ def main() -> None:
         print("  请带外核实新指纹后由本人在终端执行:")
         print(f"  python3 scripts/setup_ssh.py trust-host --fingerprint {exc.got}")
         sys.exit(2)
+    except lib.BannerFailure as exc:
+        print(f"status=SSH_BANNER_FAILED host={target} ({exc})")
+        print("  SSH 服务端未在认证前发送 banner；输入密码/重跑 local 无效。"
+              "请核对服务端 sshd、端口与前端访问控制。")
+        sys.exit(2)
     except (lib._AuthFailure, lib._ConnFailure) as exc:
         print(f"status=NEEDS_MANUAL_AUTH bastion={conn.bastion_host} ({exc})")
         print(f"  请运行: python3 scripts/setup_ssh.py local   "

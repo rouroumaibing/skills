@@ -9,6 +9,13 @@
   2) 跳板机 -> 集群节点      子命令 ``bastion``
   3) 主机密钥轮换后的信任锚点更新 子命令 ``trust-host``（必须显式指纹，
      服务端实时比对后才原子替换缓存条目；绝不自动接受新的主机身份）
+  4) 已核实轮换的一条龙恢复 ``re-enroll``（显式指纹 + 更新锚点 + 输入一次密码
+     注入公钥；绝不跳过带外核实这一信任边界）
+  5) 按 host 清理过期主机密钥 ``clear-known-hosts``（系统 + skill 缓存双库精确匹配，
+     默认 dry-run，显式 --confirm 才写盘，删前备份；不支持批量清空全部主机）
+  6) 对端重装后的完整重建 ``reinstall``：检测到主机密钥变化即清理该 host 双库旧条目、
+     用服务端当前指纹重新锚定、再走 ``local`` 输一次密码注入公钥。不做带外指纹比对（运维
+     自行确认对端合法），但仍需显式 --confirm 才删条目，且只清该 host、删前备份。
 
 **传输用 Paramiko（纯 Python SSH），不依赖本机 OpenSSH。** 因此 Windows 上
 ``ControlMaster auto + ControlPath ~/.ssh/cm/%C`` 报 ``getsockname failed: Not a socket``
@@ -250,8 +257,25 @@ def report_host_key_changed(target: str, trusted: str, live: str) -> None:
     print(f"status=HOST_KEY_CHANGED host={target}")
     print(f"  已信任指纹: {trusted}")
     print(f"  当前指纹:   {live}")
-    print("  请先带外核实当前指纹（云控制台 / VNC / 运维同事），确认合法后由本人在终端执行:")
-    print(f"  python3 scripts/setup_ssh.py trust-host --fingerprint {live}")
+    print("  确认对端为合法重装后，可在自己终端一条命令重建（自动重新信任 + 输一次密码注入公钥）:")
+    print(f"  python3 scripts/setup_ssh.py reinstall --confirm")
+    print("    （该命令不核对指纹，仅保留当前指纹供留档；如要保留带外核实这道防线，改用:）")
+    print(f"    python3 scripts/setup_ssh.py re-enroll --fingerprint {live}")
+
+
+def report_banner_failure(target: str, exc: BaseException) -> None:
+    """Report a pre-auth SSH banner failure with the only useful next steps.
+
+    The server accepted TCP but never sent its banner, so neither key-based
+    nor password authentication was attempted. Telling the operator to type
+    a password here is false guidance (and non-TTY callers cannot do it anyway).
+    """
+    print(f"status=SSH_BANNER_FAILED host={target} ({exc})")
+    print("  SSH 服务端接受了 TCP，但认证前未发送 banner；本机密钥与密码都还没走到。")
+    print("  输入密码 / 重跑 local / 更新主机信任，都无法解决这一阶段的问题。")
+    print("  请在服务端核对：sshd 是否已启动、监听端口是否正确、"
+          "前端端口转发或访问控制是否放通本机来源 IP。")
+    print("  服务端恢复后重新运行: python3 scripts/setup_ssh.py local")
 
 
 # ------------------------------- 连接 / 远端幂等追加 -------------------------------
@@ -280,16 +304,20 @@ def _connect(target: str, *, timeout: int = 15, allow_interactive: bool = True):
             _close(client)
             return None
         except (paramiko.BadHostKeyException, paramiko.SSHException, socket.timeout, OSError) as exc:
-            warn(f"连接失败 {target}: {exc}")
             _close(client)
+            if lib.is_banner_failure(exc):
+                raise lib.BannerFailure(str(exc)) from exc
+            warn(f"连接失败 {target}: {exc}")
             return None
     except paramiko.BadHostKeyException as exc:
         warn(f"主机密钥不匹配(疑被篡改) {target}: {exc}")
         _close(client)
         return None
     except (paramiko.SSHException, socket.timeout, OSError) as exc:
-        warn(f"连接失败 {target}: {exc}")
         _close(client)
+        if lib.is_banner_failure(exc):
+            raise lib.BannerFailure(str(exc)) from exc
+        warn(f"连接失败 {target}: {exc}")
         return None
 
 
@@ -347,7 +375,9 @@ def verify_passwordless(target: str, *, timeout: int = 15) -> bool:
             lib.host_key_fingerprint(exc.key) if exc.key else "(unknown)",
             lib.host_key_fingerprint(exc.expected_key) if exc.expected_key else "(unknown)")
     except (paramiko.AuthenticationException, paramiko.SSHException,
-            socket.timeout, OSError):
+            socket.timeout, OSError) as exc:
+        if lib.is_banner_failure(exc):
+            raise lib.BannerFailure(str(exc)) from exc
         return False
     finally:
         _close(client)
@@ -410,6 +440,9 @@ def cmd_local(args) -> None:
     info(f"[push] 追加本机公钥到跳板机 {target}（paramiko，幂等，只追加不覆盖）…")
     try:
         status = append_public_key(target, public_key)
+    except lib.BannerFailure as exc:
+        report_banner_failure(target, exc)
+        return
     except paramiko.BadHostKeyException as exc:
         report_host_key_changed(
             target,
@@ -429,6 +462,9 @@ def cmd_local(args) -> None:
         verified = verify_passwordless(target)
     except lib.HostKeyChanged as exc:
         report_host_key_changed(exc.host, exc.expected, exc.got)
+        return
+    except lib.BannerFailure as exc:
+        report_banner_failure(target, exc)
         return
     if verified:
         info(f"[verify] status=LOCAL_OK 免密登录跳板机成功: {target}")
@@ -509,12 +545,225 @@ def cmd_trust_host(args) -> None:
          "不改写用户 known_hosts，也不触碰其他主机条目。")
 
 
+def cmd_re_enroll(args) -> None:
+    """One-command recovery for a host-key rotation the operator already verified.
+
+    The trust check is deliberately reused from ``trust-host``: there is no
+    path through this command that installs a new anchor without an explicitly
+    supplied fingerprint matching the live server. Only after that succeeds do
+    we run the normal ``local`` enrollment (TTY => one password prompt, then
+    idempotent public-key append and verification).
+    """
+    conn = load_connection()
+    target = lib.bastion_target(conn, conn.public_ip)
+    info(f"[re-enroll] 目标 {target}：先用带外核实的指纹更新信任锚点")
+    cmd_trust_host(argparse.Namespace(host=None, fingerprint=args.fingerprint))
+    info("[re-enroll] 信任锚点就绪，继续本机免密配置（交互终端会询问一次密码）…")
+    cmd_local(argparse.Namespace())
+
+
+def cmd_reinstall(args) -> None:
+    """Re-anchor a changed peer and re-enroll in one operator-run command.
+
+    The fingerprint check is intentionally omitted: the operator invoking
+    `reinstall` is asserting the peer was legitimately reinstalled. The live
+    fingerprint is printed for the record. The MITM protection this gives up
+    is explicit in the output, and `re-enroll` remains available for operators
+    who want to keep the out-of-band verification step.
+    """
+    conn = load_connection()
+    target = lib.bastion_target(conn, conn.public_ip)
+    try:
+        key = probe_remote_key(target, timeout=conn.connect_timeout)
+    except lib.BannerFailure as exc:
+        report_banner_failure(target, exc)
+        return
+    except (paramiko.SSHException, socket.timeout, OSError) as exc:
+        die(f"REINSTALL_FAILED 无法获取服务端主机密钥 {target}: {exc}")
+    live = lib.host_key_fingerprint(key)
+    cached = cached_fingerprints(target)
+    token = _host_token(target)
+    kh_dir, skill_hosts = lib.skill_known_hosts_path()
+    system_path = os.path.expanduser("~/.ssh/known_hosts")
+
+    info(f"[reinstall] 目标 {target}")
+    info(f"[reinstall] 当前服务端指纹（自动锚定，仅供留档）: {live}")
+    info(f"[reinstall] 此前已信任: {', '.join(sorted(cached)) or '(none)'}")
+    if live in cached:
+        print(f"status=ALREADY host={target} fingerprint={live}")
+        info("[reinstall] 主机密钥未变化，无需清理旧条目；继续校验免密状态。")
+        cmd_status(argparse.Namespace(nodes=[]))
+        return
+    counts = {}
+    for label, path in (("system", system_path), ("skill", skill_hosts)):
+        try:
+            lines = Path(path).read_bytes().splitlines(keepends=True)
+        except FileNotFoundError:
+            counts[label] = 0
+            continue
+        counts[label] = sum(1 for line in lines
+                            if token in _known_hosts_line_tokens(line))
+    print(f"[reinstall] 将清理该 host 旧条目: system={counts['system']} skill={counts['skill']}")
+    warn("[reinstall] 本命令不核对指纹，直接信任服务端当前身份；"
+         "仅当你确认对端为合法重装时继续。")
+    if args.dry_run or not args.confirm:
+        print("status=DRY_RUN 未删除；复核后加 --confirm 才实际清理并重建信任")
+        return
+
+    removed, split_total, backups = {}, 0, []
+    for label, path in (("system", system_path), ("skill", skill_hosts)):
+        n, split, backup = _clear_one_known_hosts(
+            path, token, backup_dir=os.path.join(kh_dir, "backups"))
+        if n:
+            removed[label] = n
+        split_total += split
+        if backup:
+            backups.append(backup)
+
+    # Reuse trust-host's strict anchor installation: pass the live fingerprint
+    # captured above, so no second probe and no fingerprint prompt is needed.
+    cmd_trust_host(argparse.Namespace(host=None, fingerprint=live))
+    print(f"status=HOST_KEYS_CLEARED token={token} "
+          f"system={removed.get('system', 0)} skill={removed.get('skill', 0)} "
+          f"multihost_kept={split_total}")
+    for backup in backups:
+        print(f"[reinstall] 备份: {backup}")
+    info("[reinstall] 信任已重建，继续本机免密配置（交互终端会询问一次密码）…")
+    cmd_local(argparse.Namespace())
+
+
+def _known_hosts_line_tokens(line: bytes) -> list[str]:
+    """Host tokens of one known_hosts line; hashed names are never guessed."""
+    text = line.decode("utf-8", "replace").lstrip()
+    if not text or text.startswith("#"):
+        return []
+    fields = text.split(None, 2)
+    if text.startswith("@"):
+        # @cert-authority / @revoked: marker, host field, key...
+        if len(fields) < 3:
+            return []
+        host_field = fields[1]
+    else:
+        if len(fields) < 2:
+            return []
+        host_field = fields[0]
+    if host_field.startswith("|"):  # hashed hostname: cannot compare safely
+        return []
+    return [token for token in host_field.split(",") if token]
+
+
+def _clear_one_known_hosts(path: str, token: str, *, backup_dir: str) -> tuple[int, int, str]:
+    """Remove one token from a store after backup; return (removed, split, backup_path).
+
+    A multi-host line (``h1,h2 key``) is rewritten with the other hosts kept,
+    never dropped whole — deleting it would silently revoke h2's trust anchor.
+    """
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return 0, 0, ""
+    out, removed, split = [], 0, 0
+    for line in raw.splitlines(keepends=True):
+        tokens = _known_hosts_line_tokens(line)
+        if token not in tokens:
+            out.append(line)
+            continue
+        removed += 1
+        remaining = [t for t in tokens if t != token]
+        if not remaining:
+            continue  # single-host line: drop entirely
+        text = line.decode("utf-8", "replace")
+        lead = text[:len(text) - len(text.lstrip())]
+        body = text[len(lead):]
+        marker = ""
+        if body.startswith("@"):
+            parts = body.split(None, 2)
+            marker = parts[0] + " "
+            body = " ".join(parts[1:])
+        host_field, sep, tail = body.partition(" ")
+        out.append((lead + marker + ",".join(remaining) + sep + tail).encode("utf-8"))
+        split += 1
+    if not removed:
+        return 0, 0, ""
+    os.makedirs(backup_dir, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
+    source = "system" if path == os.path.expanduser("~/.ssh/known_hosts") else "skill"
+    backup = os.path.join(backup_dir,
+                          f"known_hosts.{source}.{time.strftime('%Y%m%d-%H%M%S')}.bak")
+    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(raw)  # full original bytes: comments and non-UTF8 bytes survive
+    mode = (os.stat(path).st_mode & 0o777) if source == "system" else 0o600
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(b"".join(out))
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    return removed, split, backup
+
+
+def cmd_clear_known_hosts(args) -> None:
+    """Remove ONE host's stale entries from both trust stores; never bulk-clear."""
+    target = (args.host or "").strip()
+    if not target or "@" not in target:
+        die("必须用 --host user@host[:port] 指定单个目标；本命令不支持批量清空全部主机")
+    token = _host_token(target)
+    system_path = os.path.expanduser("~/.ssh/known_hosts")
+    kh_dir, skill_path = lib.skill_known_hosts_path()
+    sources = (("system", system_path), ("skill", skill_path))
+    counts = {}
+    for label, path in sources:
+        try:
+            lines = Path(path).read_bytes().splitlines(keepends=True)
+        except FileNotFoundError:
+            counts[label] = 0
+            continue
+        counts[label] = sum(1 for line in lines
+                            if token in _known_hosts_line_tokens(line))
+
+    print(f"[clear] host={target} token={token}")
+    for label, path in sources:
+        print(f"[clear] {label}: {counts[label]} 条待删 {path}")
+    if not any(counts.values()):
+        print("status=ALREADY_CLEAR 两个信任库都没有该 host 的条目")
+        return
+    if args.dry_run or not args.confirm:
+        print("status=DRY_RUN 未删除；复核后加 --confirm 才实际写盘")
+        return
+
+    removed, split_total, backups = {}, 0, []
+    for label, path in sources:
+        n, split, backup = _clear_one_known_hosts(
+            path, token, backup_dir=os.path.join(kh_dir, "backups"))
+        if n:
+            removed[label] = n
+        split_total += split
+        if backup:
+            backups.append(backup)
+    print(f"status=KNOWN_HOSTS_CLEARED token={token} "
+          f"system={removed.get('system', 0)} skill={removed.get('skill', 0)} "
+          f"multihost_kept={split_total}")
+    for backup in backups:
+        print(f"[clear] 备份: {backup}")
+    print("[clear] 其他主机条目、注释与证书标记均未改动；"
+          "带外核实后可运行 setup_ssh.py re-enroll --fingerprint <新指纹>")
+
+
 def cmd_bastion(args) -> None:
     """Configure passwordless SSH from the bastion to the cluster nodes (idempotent)."""
     conn = load_connection()
     target = lib.bastion_target(conn)
 
-    if not verify_passwordless(target):
+    try:
+        reachable = verify_passwordless(target)
+    except lib.BannerFailure as exc:
+        report_banner_failure(target, exc)
+        return
+    except lib.HostKeyChanged as exc:
+        report_host_key_changed(exc.host, exc.expected, exc.got)
+        return
+    if not reachable:
         warn(f"status=NEEDS_MANUAL_AUTH 本机到跳板机 {target} 未免密；请先运行 `setup_ssh.py local`。")
         return
 
@@ -557,6 +806,9 @@ def cmd_status(args) -> None:
         reachable = verify_passwordless(target)
     except lib.HostKeyChanged as exc:
         report_host_key_changed(exc.host, exc.expected, exc.got)
+        return
+    except lib.BannerFailure as exc:
+        report_banner_failure(target, exc)
         return
     rows.append(("本机 -> 跳板机 免密", "OK" if reachable else "FAIL", target))
 
@@ -700,7 +952,11 @@ def build_parser() -> argparse.ArgumentParser:
             "  local   : 每人在本机生成个人密钥，公钥追加到跳板机（可逐人吊销）\n"
             "  bastion : 全组共用一把跳板机密钥，追加到各节点（同事共用跳板机天然继承）\n"
             "  export-bundle / import-bundle : 仅新建并行跳板机时拷贝这把共享密钥对（禁私发）\n"
-            "  trust-host : 主机密钥轮换后，人工核实指纹并显式更新信任锚点\n"))
+            "  trust-host : 主机密钥轮换后，人工核实指纹并显式更新信任锚点\n"
+            "  re-enroll : 已核实轮换后一条命令完成信任更新 + 输一次密码注入公钥\n"
+            "  clear-known-hosts : 按 host 精确清理两处旧密钥条目（默认 dry-run，不支持批量）\n"
+            "  reinstall : 对端重装后一条命令重建信任与免密（清理旧条目 + 自动重新锚定 + 一次密码；\n"
+            "              不核对指纹，需显式 --confirm，默认 dry-run）\n"))
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("local", help="配置 本机 -> 跳板机 免密（幂等）",
@@ -723,6 +979,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_trust.add_argument("--host", help="跳板机 user@host[:port]；缺省取 config.yaml")
     p_trust.add_argument("--fingerprint", help="带外核实的 SHA256 指纹；必须与服务端实际密钥一致")
 
+    p_re = sub.add_parser(
+        "re-enroll",
+        help="已核实的主机密钥轮换后，一条命令恢复免密（信任更新 + 一次密码注入）",
+        description="复用 trust-host 的严格指纹比对更新信任锚点，随后执行 local 流程；"
+                    "带外核实不可省略，非交互终端必须显式给出 --fingerprint。")
+    p_re.add_argument("--fingerprint",
+                      help="带外核实的 SHA256 指纹；必须与服务端实时密钥严格相等")
+
+    p_clear = sub.add_parser(
+        "clear-known-hosts",
+        help="按 host 精确清理系统/缓存中的旧主机密钥条目（默认 dry-run）",
+        description="只删除指定 user@host[:port] 的条目，其他主机不受影响；"
+                    "需显式 --confirm 才写盘，删前自动备份。不支持批量清空。")
+    p_clear.add_argument("--host", required=True,
+                         help="目标 user@host[:port]；精确匹配，不做子串匹配")
+    p_clear.add_argument("--confirm", action="store_true",
+                         help="显式确认删除（无此开关只输出计划）")
+    p_clear.add_argument("--dry-run", action="store_true",
+                         help="只输出将删条目，不写盘（即使有 --confirm）")
+
+    p_reinstall = sub.add_parser(
+        "reinstall",
+        help="对端重装后一条命令重建信任与免密（不核对指纹，显式 --confirm 才写盘）",
+        description="检测主机密钥变化后，清理该 host 双库旧条目（备份），以服务端当前指纹"
+                    "自动重新锚定，再执行 local 输一次密码注入公钥。不做带外核实；"
+                    "如需保留该防线请用 re-enroll。默认 dry-run。")
+    p_reinstall.add_argument("--host", help="跳板机 user@host[:port]；缺省取 config.yaml")
+    p_reinstall.add_argument("--confirm", action="store_true",
+                             help="显式确认删除旧条目并重建信任（无此开关只输出计划）")
+    p_reinstall.add_argument("--dry-run", action="store_true",
+                             help="只输出计划，不写盘（即使有 --confirm）")
+
     p_export = sub.add_parser("export-bundle", help="导出跳板机密钥对（给新并行跳板机）",
                               description="经 SFTP 打包跳板机 id_ed25519(.pub) 到 tar；含私钥，仅限可信通道传输。")
     p_export.add_argument("--host", help="跳板机 user@ip；缺省取 config.yaml 的跳板机")
@@ -742,6 +1030,9 @@ _DISPATCH = {
     "bastion": cmd_bastion,
     "status": cmd_status,
     "trust-host": cmd_trust_host,
+    "re-enroll": cmd_re_enroll,
+    "clear-known-hosts": cmd_clear_known_hosts,
+    "reinstall": cmd_reinstall,
     "export-bundle": cmd_export_bundle,
     "import-bundle": cmd_import_bundle,
 }
