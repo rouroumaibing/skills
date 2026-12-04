@@ -72,7 +72,6 @@ SLUG_MAX = 60
 # 对读够用、对写不行：kubectl delete pod 优雅等待 30s 期间无输出，15s 读
 # 超时会误报 WRITE_FAILED 并诱导回滚，而删除其实已在远端生效。
 DEFAULT_WRITE_TIMEOUT = 180
-DEFAULT_TRANSFER_MAX_MB = 1024
 
 _NAME_RE = re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")   # k8s 对象名
 _NODE_NAME_RE = re.compile(r"[a-z0-9.-]+")
@@ -1040,17 +1039,6 @@ def allowed_targets() -> list[str]:
     return out
 
 
-def transfer_max_mb() -> int:
-    raw = transfer_cfg().get("max_file_mb") or DEFAULT_TRANSFER_MAX_MB
-    try:
-        v = int(raw)
-    except (TypeError, ValueError):
-        lib.die(f"config.transfer.max_file_mb 必须是数字: {raw}")
-    if v <= 0:
-        lib.die(f"config.transfer.max_file_mb 必须为正数: {v}")
-    return v
-
-
 def _check_source(path: str) -> str:
     p = os.path.abspath(os.path.expanduser(path))
     if not os.path.isfile(p) and not os.path.isdir(p):
@@ -1091,11 +1079,8 @@ def _collect_uploads(local: str, remote_dir: str, recursive: bool) -> list[tuple
                 pairs.append((fpath, dst + "/" + name))
     if not pairs:
         lib.die("没有可上传的普通文件")
-    limit = transfer_max_mb() * 1024 * 1024
     for lp, rp in pairs:
         _check_remote(rp)
-        if os.path.getsize(lp) > limit:
-            lib.die(f"文件超过 config.transfer.max_file_mb: {lp}")
     return pairs
 
 

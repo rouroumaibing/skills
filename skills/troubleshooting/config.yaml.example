@@ -21,5 +21,4 @@ troubleshooting-knowledge: ~/skills/troubleshooting-knowledge   # 知识库 skil
 # apply.py file 上传通道（本机 -> 跳板机）：未配置则拒绝所有上传
 transfer:
   allowed_targets:              # 必填：远端允许写入的绝对路径前缀，可多条目
-    - /srv/uploads              # 按实际环境替换，平台无关
-  max_file_mb: 1024             # 单文件大小上限，缺省 1024
+    - /root/                    # 按实际环境替换，平台无关

@@ -40,7 +40,7 @@
    - `remediation.backup_dir`：apply.py 写操作的备份目录（本地，自动创建，权限 700），缺省 `~/.cache/troubleshooting-backup`。
    - `remediation.shared_cluster`：缺省 `true`（fail-safe：按共享/近生产集群处理，T2R 写操作也需 `--confirm` 显式授权；**空值（`shared_cluster:`）与无法识别的值同样按 `true` 处理**）；**独占测试集群必须显式设 `false`** 才放宽为 T2R 先备份后执行。
    - `remediation.write_timeout`：apply.py 写命令/快照的远端执行读超时（秒），缺省 `180`。排查脚本的默认读超时是 `connect_timeout+5`（15s），对 `kubectl delete pod`（优雅等待 30s）这类长写命令会误报失败——写通道单独放大。
-   - `transfer.allowed_targets`：**必填**，远端允许写入的绝对路径前缀列表（未配置则拒绝所有上传）；`transfer.max_file_mb` 单文件大小上限，缺省 1024。file 通道按此收敛，平台无关。
+   - `transfer.allowed_targets`：**必填**，远端允许写入的绝对路径前缀列表（未配置则拒绝所有上传；模板示例为 `/root/`）；file 通道按此收敛，平台无关。上传文件大小不设上限。
    - `remediation.write_whitelist`：可选，按通道（kubectl/node/db）**整体覆盖**内置写命令白名单（结构化声明条目，非正则；kubectl 条目 `{verb, kind, tier[, sub][, flags]}`、node 条目 `{cmd, tier[, subs]}`、db 条目 `{keyword, tier}`，字段语义见 `scripts/apply.py` 文件头 docstring）。kubectl 条目的 `verb` 与实际命令严格比对（登记 `{verb: delete}` 不会放行 patch/expose 等同形状命令）。T3 反模式（控制面 namespace 删除、`--all` 批量删除、`rm -r`、`DROP DATABASE`/GRANT/REVOKE 等）由脚本内置结构判断兜底拒绝，config 覆盖不影响。
 3. **跳板机不写密码**，认证靠 SSH 公钥免密，用 `scripts/setup_ssh.py` 一键配置（**幂等，可重复运行**；传输用 Paramiko，无需本机 OpenSSH / `~/.ssh/config`）。**例外**：仅 host 通道连非集群机器时，在 `conn.sshpassword` 写共享密码列表（该文件不入库）：
    - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次以「建立免密」提示输入一次跳板机密码（仅交互终端）。若服务端在认证前不发 SSH banner，单独报 `status=SSH_BANNER_FAILED`，不会误报需输密码。
