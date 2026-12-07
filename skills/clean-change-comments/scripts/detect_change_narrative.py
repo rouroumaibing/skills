@@ -17,6 +17,27 @@ lines matching a narration marker are labeled with that marker.
 Recall-only `[待归类]` labels surface comment shapes for human classification;
 they are never error-level judgements. Exit code is 0 when no candidates
 are found, 1 when at least one is found (CI soft check).
+
+Markdown timeline detection: a status/progress document body is a snapshot of
+*current* state, not a journal. Date-led entries (header verification trails,
+date annotations attached to rows/sections, appended wrap-up log blocks) are
+change-history material misplaced into the body. They are judged structurally
+(date-led lines after stripping markdown decoration; any date outside the
+变更历史 section and outside file names), not lexically — a journal entry
+often contains none of the narration marker words.
+
+Record-type documents (audit reports, dated ops logs, evidence notes — file
+name carries a date, or the file lives under log/audits/evidence-like dirs)
+are themselves the legitimate carrier of history: as whole files they are
+exempt from the snapshot rules and are not flagged.
+
+HTML/XML/Vue coverage: HTML `<!-- -->` comments, `//` and `/* */` inside
+`<script>` blocks, and `/* */` inside `<style>` blocks are scanned for the
+narration markers and date-annotation recall; additionally every raw line of
+an HTML-like file gets a date-annotation recall (`[日期标注][正文]`) so dates
+embedded in visible text / JS strings (prototypes are often used as living
+docs) surface for review. Sample-data dates in UI mocks will hit — human
+filters, by design.
 """
 from __future__ import annotations
 
@@ -63,6 +84,56 @@ HEADING_DATE_RE = re.compile(r"[（(]20\d\d-\d\d-\d\d")
 MARKERS.extend([DECISION_DATE_RE, BARE_DATE_RE])
 
 # ---------------------------------------------------------------------------
+# Markdown timeline detection: the body of a status/progress document is a
+# snapshot of current state. Date-led entries are journal lines, not prose —
+# judged structurally (shape), not lexically (marker words), because a dated
+# journal entry usually contains none of the narration markers above.
+# ---------------------------------------------------------------------------
+DATE_TOKEN_RE = re.compile(r"20\d\d[-/年]\d{1,2}[-/月]\d{1,2}日?")
+# Dates embedded in file names / evidence stamps are references, not timeline
+# narration (e.g. `UI-VERIFICATION-2026-11-21.md`, `gate-evidence/20261124T094214Z`).
+FILENAME_DATE_RE = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9_.\-]*20\d\d[-/]\d{2}[-/]\d{2}[A-Za-z0-9_.\-]*"
+    r"|\b\d{8}T\d{6}Z?\b"
+)
+# Leading markdown decoration: blockquote / heading / bullet / ordered item.
+_MD_LEAD_RE = re.compile(
+    r"^(?:\s{0,3}>)?(?:\s{0,3}#{1,6}\s)?(?:\s{0,3}[-*+]\s)?(?:\s{0,3}\d+[.、]\s)?\s*"
+)
+TIMELINE_LABEL = "[时间线叙事]"
+DATE_NOTE_LABEL = "[日期标注]"
+
+# Record-type documents: the whole file is history, a legitimate carrier —
+# exempt from the snapshot rules. Detected by a date in the file name or by
+# living under a log / audits / evidence style directory.
+RECORD_DIRS = {"log", "logs", "audits", "evidence", "records", "retrospectives"}
+
+
+def _is_record_doc(path: str, ext: str) -> bool:
+    if ext not in MD_EXTS:
+        return False
+    parts = path.replace("\\", "/").split("/")[:-1]
+    if any(p.lower() in RECORD_DIRS for p in parts):
+        return True
+    return bool(re.search(r"20\d\d-\d\d-\d\d", os.path.basename(path)))
+
+
+def _strip_md_lead(text: str) -> str:
+    """Strip leading markdown decoration (quote/heading/bullet/number/bold)."""
+    return _MD_LEAD_RE.sub("", text, count=1).lstrip("*").strip()
+
+
+def _md_timeline_label(text: str) -> Optional[str]:
+    """Date-led entry (after stripping decoration) = journal line, not prose."""
+    return TIMELINE_LABEL if DATE_TOKEN_RE.match(_strip_md_lead(text)) else None
+
+
+def _has_date_outside_filename(text: str) -> bool:
+    """A bare date in md body (outside file-name-like spans) = date annotation."""
+    return bool(DATE_TOKEN_RE.search(FILENAME_DATE_RE.sub("", text)))
+
+
+# ---------------------------------------------------------------------------
 # Config-comment markers: config comments describe only user-facing fields, not internals.
 # ---------------------------------------------------------------------------
 CONFIG_EXTS = {"yaml", "yml", "toml", "ini", "cfg"}
@@ -107,7 +178,7 @@ LINE_COMMENT = {
 }
 BLOCK_COMMENT = {"go", "ts", "tsx", "js", "jsx", "mjs", "cjs",
                  "java", "c", "cpp", "h", "cs", "swift", "rs", "scala", "kt", "m"}
-HTML_LIKE = {"html", "xml", "vue"}
+HTML_LIKE = {"html", "htm", "xml", "vue"}
 
 # Makefiles are matched by filename (they usually have no extension), not by
 # extension. They use "#" comments, same as shell.
@@ -191,6 +262,9 @@ def _md_bodies(lines: List[str]):
 
     Tracks headings; skips the body of sections whose heading matches
     SKIP_SECTION_RE (变更记录 / 决策记录 / CHANGELOG / ADR ...).
+    Headings that carry a date (parenthesized or date-led) are also yielded —
+    a heading must not carry decision dates, and a date-led heading is a
+    journal section header, not current-state prose.
     """
     skipping = False
     for i, raw in enumerate(lines, start=1):
@@ -198,8 +272,11 @@ def _md_bodies(lines: List[str]):
         if heading:
             title = heading.group(1)
             skipping = bool(SKIP_SECTION_RE.search(title))
-            # A heading date belongs in 变更历史, never in the title.
-            if not skipping and HEADING_DATE_RE.search(title):
+            # A heading date belongs in 变更历史, never in the title; a
+            # date-led heading is a timeline section header — both get yielded
+            # so the marker passes can label them.
+            if not skipping and (HEADING_DATE_RE.search(title)
+                                 or DATE_TOKEN_RE.match(title.strip().lstrip("*"))):
                 yield i, raw
             continue
         # setext heading (underline of = or -)
@@ -210,16 +287,18 @@ def _md_bodies(lines: List[str]):
         yield i, raw
 
 
-def _scan_vue(lines: List[str]):
-    """For .vue files: scan both <!-- --> HTML comments and // /* */ comments
-    inside <script> blocks. Yields (line_no, comment_text) with real file line
+def _scan_markup(lines: List[str]):
+    """For HTML/XML/Vue files: scan `<!-- -->` HTML comments anywhere, plus
+    `//` and `/* */` comments inside <script> blocks and `/* */` inside
+    <style> blocks. Yields (line_no, comment_text) with real file line
     numbers so hits stay traceable.
 
-    Vue files embed a <template> (HTML) and a <script> (JS/TS); the generic
-    comment extractor only sees HTML comments, so script-block comments need a
-    dedicated pass.
+    Prototypes are often used as living spec documents and accumulate dated
+    annotations in CSS/JS comments — those are the comment layer, same as any
+    code comment, and must not escape the scan.
     """
     in_script = False
+    in_style = False
     for i, raw in enumerate(lines, start=1):
         line = raw
         # HTML comments anywhere in the file
@@ -227,27 +306,44 @@ def _scan_vue(lines: List[str]):
             yield i, m.group(1)
         open_m = re.search(r"<script\b[^>]*>", line)
         close_m = re.search(r"</script\s*>", line)
+        style_open = re.search(r"<style\b[^>]*>", line)
+        style_close = re.search(r"</style\s*>", line)
         if open_m and not close_m:
             in_script = True
-            after = line[open_m.end():]
-            ct = _comment_text(after, "ts")
+            ct = _comment_text(line[open_m.end():], "ts")
             if ct:
                 yield i, ct
         elif close_m and not open_m:
             in_script = False
-            before = line[:close_m.start()]
-            ct = _comment_text(before, "ts")
+            ct = _comment_text(line[:close_m.start()], "ts")
             if ct:
                 yield i, ct
         elif open_m and close_m:
-            between = line[open_m.end():close_m.start()]
-            ct = _comment_text(between, "ts")
+            ct = _comment_text(line[open_m.end():close_m.start()], "ts")
             if ct:
                 yield i, ct
         elif in_script:
             ct = _comment_text(line, "ts")
             if ct:
                 yield i, ct
+        elif style_open and not style_close:
+            in_style = True
+            blk = _strip_block(line[style_open.end():])
+            if blk:
+                yield i, blk
+        elif style_close and not style_open:
+            in_style = False
+            blk = _strip_block(line[:style_close.start()])
+            if blk:
+                yield i, blk
+        elif style_open and style_close:
+            blk = _strip_block(line[style_open.end():style_close.start()])
+            if blk:
+                yield i, blk
+        elif in_style:
+            blk = _strip_block(line)
+            if blk:
+                yield i, blk
 
 
 def _long_comment_blocks(lines: List[str], ext: str) -> List[int]:
@@ -273,6 +369,31 @@ def _long_comment_blocks(lines: List[str], ext: str) -> List[int]:
     return out
 
 
+def _md_hits(path: str, targets) -> List[Hit]:
+    """Markdown body pass: timeline entries first (structural), then the
+    lexical narration markers, then a recall-level date-annotation sweep.
+
+    Order matters: a date-led journal line often also contains marker words,
+    but its *defining* defect is the timeline shape, so that label wins.
+    """
+    hits: List[Hit] = []
+    for line_no, text in targets:
+        if not text:
+            continue
+        tl = _md_timeline_label(text)
+        if tl:
+            hits.append(Hit(path=path, line_no=line_no, pattern=tl, text=text.strip()))
+            continue
+        matched = next((p for p in MARKERS if p.search(text)), None)
+        if matched:
+            hits.append(Hit(path=path, line_no=line_no,
+                            pattern=matched.pattern, text=text.strip()))
+        elif _has_date_outside_filename(text):
+            hits.append(Hit(path=path, line_no=line_no,
+                            pattern=DATE_NOTE_LABEL, text=text.strip()))
+    return hits
+
+
 def scan_file(path: str, ext: str) -> List[Hit]:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -284,21 +405,26 @@ def scan_file(path: str, ext: str) -> List[Hit]:
     lines = content.splitlines()
 
     if ext in MD_EXTS:
-        targets = list(_md_bodies(lines))
-    elif ext == "vue":
-        targets = list(_scan_vue(lines))
+        # Record-type documents (audit reports, dated ops logs, evidence
+        # notes) are themselves the legitimate carrier of history — a whole
+        # file of dated entries is not a snapshot violation. Exempt them.
+        if not _is_record_doc(path, ext):
+            hits.extend(_md_hits(path, _md_bodies(lines)))
+    elif ext in HTML_LIKE:
+        targets = list(_scan_markup(lines))
     else:
         targets = [(i, _comment_text(line, ext)) for i, line in enumerate(lines, start=1)]
 
-    for line_no, text in targets:
-        if not text:
-            continue
-        for pat in MARKERS:
-            m = pat.search(text)
-            if m:
-                hits.append(Hit(path=path, line_no=line_no,
-                                pattern=pat.pattern, text=text.strip()))
-                break  # one pattern label per line is enough
+    if ext not in MD_EXTS:
+        for line_no, text in targets:
+            if not text:
+                continue
+            for pat in MARKERS:
+                m = pat.search(text)
+                if m:
+                    hits.append(Hit(path=path, line_no=line_no,
+                                    pattern=pat.pattern, text=text.strip()))
+                    break  # one pattern label per line is enough
 
     # Config comments leaking implementation internals: flag only, never edit.
     if ext in CONFIG_EXTS:
@@ -312,7 +438,8 @@ def scan_file(path: str, ext: str) -> List[Hit]:
                     break
 
     # Recall only: surface code-comment shapes for human classification, never judge or edit.
-    # Markdown bodies are prose, not comments, so principle markers do not apply there.
+    # Markdown bodies are prose, not comments, so principle markers do not apply there
+    # (they get the dedicated timeline/date pass in _md_hits instead).
     reported = {h.line_no for h in hits}
     if ext not in MD_EXTS:
         for line_no, text in targets:
@@ -327,6 +454,26 @@ def scan_file(path: str, ext: str) -> List[Hit]:
             if line_no not in reported:
                 hits.append(Hit(path=path, line_no=line_no,
                                 pattern="[待归类][多行注释块]", text=lines[line_no - 1].strip()))
+
+    # HTML-like recall: comment texts and raw lines carrying bare dates.
+    # Prototypes double as living docs; dated annotations hidden in visible
+    # text / JS strings must surface too. Sample-data dates will hit —
+    # recall-only, human filters.
+    if ext in HTML_LIKE:
+        for line_no, text in targets:
+            if not text or line_no in reported:
+                continue
+            if _has_date_outside_filename(text):
+                hits.append(Hit(path=path, line_no=line_no,
+                                pattern=DATE_NOTE_LABEL, text=text.strip()[:200]))
+                reported.add(line_no)
+        for line_no, raw in enumerate(lines, start=1):
+            if line_no in reported:
+                continue
+            if _has_date_outside_filename(raw):
+                hits.append(Hit(path=path, line_no=line_no,
+                                pattern=DATE_NOTE_LABEL + "[正文]", text=raw.strip()[:200]))
+                reported.add(line_no)
     return hits
 
 
@@ -370,8 +517,8 @@ def scan_diff(paths: List[str], base: str, exts: List[str]) -> List[Hit]:
     presence itself: every newly-added comment line becomes a candidate that
     must be classified against the core principle or removed. Lines matching a
     narration marker are labeled with that marker instead. Markdown body lines are
-    content rather than comments, so only narration / decision-date matches
-    are flagged there.
+    content rather than comments, so only timeline / narration / date-annotation
+    matches are flagged there.
     """
     import subprocess
 
@@ -412,13 +559,23 @@ def scan_diff(paths: List[str], base: str, exts: List[str]) -> List[Hit]:
                 if ext not in exts:
                     continue
                 if ext in MD_EXTS:
-                    matched = next((p for p in MARKERS if p.search(body)), None)
-                    if matched:
+                    tl = _md_timeline_label(body)
+                    if tl:
                         hits.append(Hit(path=os.path.join(repo, cur_path),
-                                        line_no=new_ln, pattern=matched.pattern,
+                                        line_no=new_ln, pattern=tl,
                                         text=body.strip()))
+                    else:
+                        matched = next((p for p in MARKERS if p.search(body)), None)
+                        if matched:
+                            hits.append(Hit(path=os.path.join(repo, cur_path),
+                                            line_no=new_ln, pattern=matched.pattern,
+                                            text=body.strip()))
+                        elif _has_date_outside_filename(body):
+                            hits.append(Hit(path=os.path.join(repo, cur_path),
+                                            line_no=new_ln, pattern=DATE_NOTE_LABEL,
+                                            text=body.strip()))
                     continue
-                if ext == "vue":
+                if ext in HTML_LIKE:
                     parts = [mm.group(1) for mm in re.finditer(r"<!--(.*?)-->", body)]
                     ct = _comment_text(body, "ts")
                     if ct:
