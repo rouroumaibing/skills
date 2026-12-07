@@ -36,7 +36,7 @@ All skills in this repository. Click links for full documentation.
 
 1. **Frontmatter**: `description` uses "Chinese trigger words + one self-contained responsibility summary (technical terms in English)" format
 2. **Terminology**: Body text in Chinese, but class names, APIs, config keys, and proper nouns remain in English (e.g., `ThreadPoolExecutor`, `JWT`, `epoll`)
-3. **Environment Neutrality**: Use relative paths (e.g., `./src`) or placeholders (e.g., `<root_dir>`), no personal sensitive information
+3. **Environment Neutrality**: Use relative paths (e.g., `./src`) or placeholders (e.g., `<root_dir>`), no personal sensitive information; skills target general-purpose agents, not a specific one — do not name concrete AI hosts/tool products, describe capabilities with category words (e.g., "browser automation tool", "computer use", "local agent environment")
 4. **Only whitelisted fields at the top level**: the top level allows only `name` / `description` / `license` / `allowed-tools` / `metadata` / `compatibility`. Repository-private fields (`agent_created`, `version`, etc.) must be nested under a top-level `metadata:` key instead of occupying a top-level key.
 5. **Self-contained description**: `description` should reinforce this skill's own responsibilities ("this skill does X / does not cover Y"), not be written as a comparison against a specific sibling skill (e.g. "differences from X: ..."). Express boundaries with self-contained wording such as "does not cover ..." / "does not do ...", avoiding naming other skills.
 
