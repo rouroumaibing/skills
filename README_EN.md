@@ -26,6 +26,7 @@ All skills in this repository. Click links for full documentation.
 | [`ambitious`](skills/ambitious/SKILL.md) | Rewrites tasks into more ambitious versions along altitude/depth/breadth; proposes a plan and waits for confirmation | `更有野心` `把任务想高/想深/想宽` `目标抬升` `深度改写` `外部验证` `/ambitious` `@ambitious` |
 | [`skillormcp`](skills/skillormcp/SKILL.md) | Decides Skill vs MCP, audits placement misalignment and reports deployment shape; advisory only | `判定skill还是MCP` `skill和mcp怎么选` `落点审计` `能力错位` `下沉mcp` `拆分建议` `新增能力该放哪` `skill是否在干MCP的活` `发布前核对落点` `@skillormcp` |
 | [`trigger-eval`](skills/trigger-eval/SKILL.md) | Subagent-proxy trigger evaluation for a local skill set, reporting hit rate / FP / FN and a confusion matrix; zero-login replacement for the official eval harness | `触发评测` `skill 触发测试` `trigger eval` `description 命中率` `误触发` `漏触发` `skill 冲突检测` |
+| [`test-case-factory`](skills/test-case-factory/SKILL.md) | Generates five-tier test cases (step-level scenario cases + input-domain/API robustness matrix) for AI-authored full-stack projects, tracing intent to avoid the author-as-examinee bias, plus an intent-gap list | `生成测试用例` `读代码写测试用例` `测试覆盖分析` `接口测试用例` `输入校验测试` `回归测试用例` `功能测试用例` `用例验收` `用例补截图` `录屏转用例` `OpenAPI 转用例` `意图缺口清单` |
 
 **Audit rule**: Before adding or changing content under `skills/` and `mcps/`, you may invoke `@skillormcp` (or `/skillormcp`) to audit placement for misplacement (capability mismatch). The skill is advisory only — it reports, never edits.
 

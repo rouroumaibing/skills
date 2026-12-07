@@ -28,6 +28,7 @@ All skills in this repository. Click links for full documentation.
 | [`ambitious`](skills/ambitious/SKILL.md) | 按「高度·深度·广度」把任务改写成更有野心的版本，先出方案、外部验证、等确认再动手 | `更有野心` `把任务想高/想深/想宽` `目标抬升` `深度改写` `外部验证` `/ambitious` `@ambitious` |
 | [`skillormcp`](skills/skillormcp/SKILL.md) | 判定能力该做成 Skill 还是 MCP 并审计落点错位，输出部署形态；只报建议不改文件 | `判定skill还是MCP` `skill和mcp怎么选` `落点审计` `能力错位` `下沉mcp` `拆分建议` `新增能力该放哪` `skill是否在干MCP的活` `发布前核对落点` `@skillormcp` |
 | [`trigger-eval`](skills/trigger-eval/SKILL.md) | 用独立子 agent 当评审，对一批本地 skill 做触发判定评测，出命中率/FP/FN 与混淆矩阵；零登录替代官方评测 harness | `触发评测` `skill 触发测试` `trigger eval` `description 命中率` `误触发` `漏触发` `skill 冲突检测` |
+| [`test-case-factory`](skills/test-case-factory/SKILL.md) | 为 AI 编写的全栈项目生成五层测试用例：步骤级场景用例 + 输入域/接口健壮性矩阵，读代码 + 溯源意图防「出题人=答题人」，另出意图缺口清单 | `生成测试用例` `读代码写测试用例` `测试覆盖分析` `接口测试用例` `输入校验测试` `回归测试用例` `功能测试用例` `用例验收` `用例补截图` `录屏转用例` `OpenAPI 转用例` `意图缺口清单` |
 
 **审计规则**：新增或调整 `skills/` 与 `mcps/` 内容前，可调用 `@skillormcp`（或 `/skillormcp`）审计落点是否错位（能力错位）。该 skill 只报建议、不改文件。
 
