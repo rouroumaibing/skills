@@ -183,4 +183,5 @@
 
 - **枚举映射**：`risk_level` 取值 `low | medium | high`，对应契约表格"低 / 中 / 高"；`status` 取值 `draft | locked | changed | closed`，由 `state.json` 派生；`judge` 字段填"固定工程"或"人"（中文），与英文枚举分开。
 - **单一事实源纪律**：`required_rules` / `protected_paths` / `review_required_paths` / `ai_writable_paths` / `risk_patterns` / `thresholds` / `forbidden_words` 七类列表的**唯一权威在 `governance/redlines.yaml`**；本 MD 表格与 SKILL.md 中的同主题列表均为镜像，出现矛盾以 YAML 为准；禁止在第三处再抄写。
+- **多仓审计域的层级**：七类列表在产品级场景下唯一权威在产品级 base 配置，仓内 `redlines.yaml` 的同构键为派生块（须由生成脚本写入、CI 校验一致），仓特化键（如 `risk_patterns`）保留在仓内且不构成副本；本纪律的「禁止第三处抄写」在多仓场景下适用于权威层，派生块由机制维护、不算人工抄写。
 - **规则生命周期由消费项目自建**：软规则何时升级、哪些规则定期复核、零触发规则是否删除——这些是治理决策，不是审计职责；消费项目可参照 `references/attack-cases.md`「治理机制设计要点」自建流程，本表不做规定。

@@ -642,7 +642,7 @@ def self_test():
             ("init\n\nVerified: unit", {
                 ".gitignore": "evidence/\n!evidence/baseline/\n",
                 "evidence/2026-01-01T00-00-00Z/shot.png": "PNG",
-                "evidence/2026-01-01T00-00-00Z/cookies.txt": "# Netscape HTTP Cookie File\nsdp_sess\tenc:v1:abc",
+                "evidence/2026-01-01T00-00-00Z/cookies.txt": "# Netscape HTTP Cookie File\napp_sess\tenc:v1:abc",
                 "evidence/baseline/01-login.png": "BASELINE-PNG",
             }),
         ])
