@@ -15,7 +15,7 @@ All skills in this repository. Click links for full documentation.
 | [`project-to-interview-experiences`](skills/project-to-interview-experiences/SKILL.md) | 将项目源码转化为可口述、防砸盘、带量化数据的面试备战讲稿 | `项目转面试` `面试备战` `面试讲稿` `面试经验` |
 | [`superpowers-project-experiences`](skills/superpowers-project-experiences/SKILL.md) | 从已交付计划提炼可复用工程知识，建立模块索引，生成重生成提示词 | `总结经验` `归档` `建立索引` `更新索引` |
 | [`jd-hunting`](skills/jd-hunting/SKILL.md) | 求职全流程辅助：简历解析→岗位推荐→适配评分→定制简历与面试问答 | `找工作` `求职` `投递简历` `简历定制` `面试准备` |
-| [`10x-learn`](skills/10x-learn/SKILL.md) | AI 十倍速深度学习闭环：五视角调研 + 费曼/测试效应，四阶段产出一页速查表 | `系统学习` `吃透某领域` `快速入门` `10xLearn` `深度调研` |
+| [`10x-learn`](skills/10x-learn/SKILL.md) | AI 深度学习提示词库：五视角调研 + 费曼/测试效应，推荐编排产出一页速查表 | `系统学习` `吃透某领域` `快速入门` `10xLearn` `深度调研` |
 | [`software-story-design`](skills/software-story-design/SKILL.md) | 功能/逻辑设计文档撰写：概念空间建模、核心数据结构、接口定义与一致性校验 | `设计模块` `增加功能` `写设计文档` `@software-story-design` |
 | [`software-ui-design`](skills/software-ui-design/SKILL.md) | 零设计基础用户的 0→1 UI 设计工作流，产出 PRD+DRD 与可交互 HTML 原型；另含设计文档审查（只报不改） | `UI设计` `帮我设计界面/产品/App/平台` `带我走一遍UI设计流程` `UI设计文档` `这个产品的UI该怎么做` `帮我看看这套设计文档有没有问题` `设计文档审查` `@software-ui-design` |
 | [`glass-style-ui`](skills/glass-style-ui/SKILL.md) | 聚焦玻璃质感 UI 视觉样式：先按移动端/桌面端分端，共用四层材质底座 + 表镜无色切割按钮 + 移动端胶囊导航/桌面端毛玻璃侧栏差异化容器 + 四档字阶/4-8px/五项视觉对齐/安全底座；不做 PRD/DRD 与完整设计流程 | `玻璃质感UI` `液态玻璃` `毛玻璃分层` `表镜玻璃按钮` `清透UI` `玻璃导航` `双端UI样式` `手机桌面端样式分化` `glass style UI` `glassmorphism` `去塑料泡泡玻璃` `4/8px视觉对齐` |
