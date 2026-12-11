@@ -3,7 +3,7 @@ name: troubleshooting-knowledge
 description: "触发词：提取知识、沉淀知识、写知识库、知识库整理、检索知识库、建知识条目、把这次排查结论存下来、知识库里有没有关于 X 的记录。知识提取与维护：把排查结论/文档事实抽成脱敏条目沉淀进 knowledge/（oss 可分发 / personal 不出库），可检索、更新、作废；想沉淀或检索知识就用，不用于排查过程本身。"
 metadata:
   agent_created: true
-  version: "20"
+  version: "21"
 ---
 
 # Troubleshooting Knowledge（知识层）
@@ -52,7 +52,7 @@ Python **3.8+**（脚本含 `from __future__ import annotations`）+ PyYAML（`p
 
 ## 抽取流程（先查重，再写入；先校验草稿，最后才落盘）
 
-1. **查重**：`python3 scripts/search.py <关键词…> --no-log` 检索同主题条目（查重属维护调用，`--no-log` 避免污染命中统计；真实排查取水时不加）。无命中时按脚本输出的 `hint=` 换别名/换种说法再试一次（纯关键词检索，同义与错误码对应靠 `aliases`），仍无命中才走新建；命中走「更新与合并」。
+1. **查重**：`python3 scripts/search.py <关键词…> --no-log` 检索同主题条目（查重属维护调用，`--no-log` 避免污染命中统计；真实排查取水时不加）。无命中时按脚本输出的 `hint=` 换别名/换种说法再试一次（纯关键词检索，同义与错误码对应靠 `aliases`），仍无命中才走新建；命中走「更新与合并」。（零结果只证明「当前检索假设下没命中」，不证明目标不存在——先换命名假设（简称 / 全称 / 大小写 / 连字符与下划线）再重试；这条纪律同样适用于本地目录与文件的检索定位，不限于知识库。）
 2. **起草**：先过「入库门槛」闸一（增量判定）——参数知识已可靠覆盖的内容不写；正文篇幅按「写作密度（防守面优先）」分配（见 `references/schema.md`）。然后从 `assets/entry-template.md` 复制到 `/tmp/kb-draft/`，替换全部标记；写作说明与自检见 `assets/entry-template-guide.md`。
 3. **草稿校验**：`python3 scripts/validate.py --file /tmp/kb-draft/<x>.md --scope oss|personal`（或 `--draft-dir <目录>`）——坏条目不进库；失败 exit 1，按报错修正。
 4. **diff 确认**：`diff -u` 比对既有条目（新建则与空文件比），除完整 diff 外，固定给出一段**结构化摘要**：新增/修改了哪些 R#/L#、`confidence` 取值、〔推论〕/〔待复核〕条数、每条新增结论的证据来源。让用户不必读完整 diff 就能抓住风险点。这是注入类攻击的实际防线——自动扫描只挡无意写入，挡不住有意构造的变体。
