@@ -9,7 +9,7 @@ versions: ["Kubernetes v1.29 至最新版文档", "较新版本默认启用 PodR
 aliases: [Pod, Pod 生命周期, Pod 状态, phase, 容器状态, restartPolicy, 重启策略, 探针, 终止流程, 优雅终止]
 related: [oss/k8s-node.md, oss/k8s-service.md, oss/k8s-network.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「Pod Lifecycle」（kubernetes.io 的 v1.29 英文与韩文版、较新英文与中文版）
     what: Pod 的 phase 取值与含义，且 phase 是 API 的严格定义，kubectl 里显示的 CrashLoopBackOff、Terminating 不是 phase；Pending 包含等待调度与下载镜像；Running 要求所有容器已创建且至少一个在运行或在启动或重启；容器状态只有 Waiting、Running、Terminated 三种，不是 Running 或 Terminated 即 Waiting，Terminated 可查 reason、退出码与起止时间，preStop 钩子在进入 Terminated 前执行；restartPolicy 取值 Always、OnFailure、Never，默认 Always，反复崩溃时采用指数退避，CrashLoopBackOff 表示退避在生效，容器成功运行一段时间后退避重置；Pod 状况含 PodScheduled、Initialized、ContainersReady、Ready 及较新版本的 PodReadyToStartContainers；节点失联时按策略把其上 Pod 的 phase 置为 Failed；终止宽限期默认 30 秒，可用强制方式终止；Unknown 阶段表示无法获取 Pod 状态，通常是与节点通信出错；自 1.27 起被删除的 Pod 在从 API 服务器移除前，由 kubelet 先转入 Failed 或 Succeeded 终态（静态 Pod 等例外）
@@ -17,6 +17,9 @@ evidence:
   - run: Kubernetes 文档「Liveness, Readiness, and Startup Probes」（kubernetes.io 的 v1.36 版与中文版）
     what: 配置了启动探针时，在它成功之前不执行存活与就绪探针，且它只在启动时执行，失败则 kubelet 杀掉容器并按重启策略处理；存活探针决定何时重启容器，不等待就绪探针，要先等待可用 initialDelaySeconds 或启动探针；就绪探针决定容器何时可接流量，失败时 EndpointSlice 控制器把 Pod 的 IP 从匹配它的所有 Service 的 EndpointSlice 中移除，kubelet 对失败的就绪探针只继续检查而不重启，且就绪探针在容器整个生命周期持续运行；默认值为 initialDelaySeconds 0、periodSeconds 10、timeoutSeconds 1、successThreshold 1（存活与启动探针必须为 1）、failureThreshold 3；容器启动通常超过 initialDelaySeconds 加 failureThreshold 乘 periodSeconds 时应配置启动探针
     covers: [资源匹配关系 R6, 逐环节排查 L4]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：分别创建正常 Pod、不可调度 Pod（不存在节点标签）、崩溃 Deployment，用 kubectl get pods -o custom-columns / get events 采集状态原文
+    what: 实测 Pod phase 出现 Pending（不可调度）与 Running（正常）；Pod condition 实测出现 PodScheduled、Initialized、ContainersReady、Ready 与 PodReadyToStartContainers（后者实证 v1.36 默认启用）；事件实测出现 FailedScheduling 与 BackOff。观测证实这些取值在当前集群真实出现，未覆盖 Succeeded/Failed/CrashLoopBackOff/Terminating 等状态，语义定义仍以官方文档为依据
+    covers: [状态、事件与日志语义 phase Pending/Running, 状态、事件与日志语义 condition PodScheduled/ContainersReady/Ready/PodReadyToStartContainers]
 source: Kubernetes 官方文档（Pod Lifecycle、Liveness, Readiness, and Startup Probes）
 ---
 # Pod排查参考

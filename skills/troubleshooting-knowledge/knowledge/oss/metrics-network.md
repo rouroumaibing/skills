@@ -9,7 +9,7 @@ versions: ["CoreDNS 的 prometheus 插件文档", "Envoy 官方集群统计文�
 aliases: [网络指标, DNS 指标, 入口指标, CoreDNS 指标, ingress-nginx 指标, Envoy 统计, envoy stats, Istio 指标, istiod 指标, 响应标志对应统计, 指标字典]
 related: [oss/k8s-dns.md, oss/coredns.md, oss/ingress-nginx.md, oss/envoy-proxy.md, oss/istio.md, oss/k8s-ingress.md, oss/metrics-control-plane.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: CoreDNS 官方 prometheus 插件文档（CoreDNS 仓库插件 README，经发行版手册页取得，含多个版本）
     what: prometheus 插件导出 CoreDNS 及其他带指标的插件的指标，默认监听 localhost:9153，路径固定为 /metrics；除 Go 客户端的默认指标外还导出 coredns_build_info、coredns_panics_total（panic 总数）、coredns_dns_requests_total（带 server、zone、proto、family、type 等标签，较新版本另有 view）、coredns_dns_request_duration_seconds（处理每个查询的耗时，带 server、zone、type）、coredns_dns_request_size_bytes、coredns_dns_do_requests_total、coredns_dns_response_size_bytes、coredns_dns_responses_total（按 server、zone、rcode 统计响应，较新版本另有 plugin 与 view 标签）与 coredns_plugin_enabled；每个计数器都带 zone 标签，zone 是请求所用的区域名；不进入插件链的查询以假名 dropped 导出；重载时先停止旧的 Prometheus 处理器再启动新的服务实例，若新实例启动失败，原实例仍可提供 DNS 查询，但 Prometheus 处理器保持关闭，直到成功重载或完全重启，此时不再回复指标的 HTTP 请求；其他插件的指标记录在各自的 README 里
@@ -20,6 +20,9 @@ evidence:
   - run: 二手资料：OneUptime 的 CoreDNS 与 Istio 指标文章、华为云 CCE 的 NGINX Ingress 指标文档、Last9 的服务网格可观测性文章（均非官方文档，待对照各项目官方说明）
     what: CoreDNS 的缓存指标有 coredns_cache_hits_total、coredns_cache_requests_total 与 coredns_cache_entries，转发相关指标在较新版本为 coredns_proxy_request_duration_seconds、coredns_proxy_healthcheck_failures_total 与 coredns_proxy_conn_cache_hits_total（带 proxy_name 标签），另有 coredns_health_request_failures_total；NGINX Ingress 的指标有 nginx_ingress_controller_requests（可按域名、路径等标签拆分）、request_duration_seconds（从客户端发出请求到收到完整响应的总处理时间）、response_duration_seconds（从开始接收上游响应到收完的时间）、connect_duration_seconds、header_duration_seconds、ingress_upstream_latency_seconds、bytes_sent、request_size、response_size、nginx_process_connections（按状态）、config_last_reload_successful（1 表示最近一次重载成功、0 表示失败）、config_last_reload_successful_timestamp_seconds、config_hash、ssl_certificate_info、orphan_ingress（type 为 no-service 或 no-endpoint）与 admission 相关指标；有厂商称高负载下开启全量指标采集会造成内存增长，默认屏蔽了部分指标；Istio 标准指标有 istio_requests_total、istio_request_duration_milliseconds、istio_request_bytes 与 istio_response_bytes，带 reporter、destination_canonical_service 与 response_flags 等标签，response_flags 记录代理自身判定请求失败的原因以区分代理拒绝与应用错误；Envoy 的统计默认很精简，可通过配置放开更多；istiod 的指标在 15014 端口，关键有 pilot_xds_pushes、pilot_proxy_convergence_time、pilot_xds_push_time、pilot_xds 与 citadel_server_csr_count；sidecar 的指标在 15020 端口的 /stats/prometheus，管理接口在 15000；把命名空间从 sidecar 迁到没有 waypoint 的 ambient 后，istio_requests_total 与 istio_request_duration_milliseconds 会消失，依赖它们的看板与告警会变安静而不是变红
     covers: [资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R6, 资源匹配关系 R7, 资源匹配关系 R8, 资源匹配关系 R10, 资源匹配关系 R11, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L2, 逐环节排查 L4, 逐环节排查 L5]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：kubectl port-forward 到 coredns Pod 的 9153 端口，curl /metrics 采集指标名原文
+    what: 实测 coredns 指标暴露 coredns_dns_responses_total、coredns_dns_request_duration_seconds（含 _bucket/_count/_sum）、coredns_proxy_request_duration_seconds、coredns_panics_total 等指标族；观测证实这些指标名在当前版本真实存在，条目其余指标（ingress-nginx、istio 等）本机未部署组件、未观测
+    covers: [状态、事件与日志语义 coredns 指标]
 source: CoreDNS 与 Envoy 官方文档；ingress-nginx 与 Istio 的指标名及部分 CoreDNS 指标来自二手资料
 ---
 # 网络与入口指标排查参考
