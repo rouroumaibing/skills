@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方指标参考的 v1.33、v1.34、v1.36 与最新版"
 aliases: [指标, metrics, Prometheus, 控制面指标, apiserver 指标, scheduler 指标, kubelet 指标, 指标字典, 告警指标, SLI, /metrics, workqueue, PLEG]
 related: [oss/k8s-apiserver.md, oss/k8s-scheduling.md, oss/k8s-node.md, oss/k8s-etcd.md, oss/kube-proxy.md, oss/containerd.md, oss/k8s-job.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Kubernetes Metrics Reference」（kubernetes.io 的 v1.33、v1.34、v1.36 版本与最新版）
     what: 参考页按稳定性列出各组件暴露的指标；STABLE 指标承诺稳定，BETA 指标的约束更宽松但会尽量兼容既有看板与告警；apiserver_request_duration_seconds 是稳定的直方图，按动作、是否试运行、组、版本、资源、子资源、范围与组件拆分的请求延迟分布；apiserver_request_total 是稳定的请求计数；API 优先级与公平性相关的 BETA 指标有 apiserver_flowcontrol_current_inqueue_requests（当前排队的请求，按 flow_schema 与 priority_level）、apiserver_flowcontrol_current_executing_requests、apiserver_flowcontrol_dispatched_requests_total、apiserver_flowcontrol_rejected_requests_total（被拒绝的请求，按 flow_schema、priority_level 与 reason）与 apiserver_flowcontrol_request_wait_duration_seconds（请求在队列里等待的时长，直方图）；kube-scheduler 的稳定指标有 scheduler_pending_pods（按队列类型，active 为活动队列、backoff 为退避队列、unschedulable 为调度器尝试后失败的、gated 为被门控而从未尝试的）、scheduler_scheduling_attempt_duration_seconds（调度尝试延迟，含调度算法与绑定，按 profile 与 result）、scheduler_preemption_attempts_total、scheduler_preemption_victims、scheduler_queue_incoming_pods_total、scheduler_framework_extension_point_duration_seconds 与 scheduler_pod_scheduling_attempts，另有按结果统计调度尝试次数的计数，其中 unschedulable 表示无法调度、error 表示调度器内部问题；node_collector_evictions_total 是稳定计数，表示节点控制器启动以来发生的节点驱逐次数；job_controller_job_pods_finished_total 与 job_controller_job_sync_duration_seconds 为稳定指标；kubelet 的 /metrics/resource 端点提供容器资源指标，其中一个稳定指标在获取容器指标出错时为 1、否则为 0；各组件还提供 /metrics/slis 端点，其中的 kubernetes_healthchecks_total 统计健康检查结果
@@ -17,6 +17,9 @@ evidence:
   - run: 二手资料：微软 Azure Monitor 的「默认 Prometheus 指标配置」文档（learn.microsoft.com 与 docs.azure.cn，含中文版，非 Kubernetes 官方文档）
     what: 托管采集默认只保留一份指标清单，其余通过重新标记规则丢弃，目标需要启用才会采集；kubelet 的清单包括 kubelet_running_pods、kubelet_running_containers、kubelet_volume_stats_used_bytes、kubelet_runtime_operations_total 及其错误计数与时长、kubelet_pod_start_duration_seconds、kubelet_pod_worker_duration_seconds、kubelet_cgroup_manager_duration_seconds、kubelet_pleg_relist_duration_seconds、kubelet_pleg_relist_interval_seconds 与 rest_client 系列；kube-proxy 的清单包括 kubeproxy_sync_proxy_rules_duration_seconds 与 kubeproxy_network_programming_duration_seconds；apiserver 的清单包括 apiserver_request_duration_seconds、apiserver_request_total、workqueue_adds_total、workqueue_depth 与 workqueue_queue_duration_seconds；通用进程指标有 process_resident_memory_bytes、process_cpu_seconds_total 与 go_goroutines；coredns 与 kube-proxy、apiserver 在该托管服务里默认禁用，需要显式启用
     covers: [资源匹配关系 R7, 资源匹配关系 R8, 资源匹配关系 R9, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L4, 逐环节排查 L5]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：kubectl get --raw /metrics 采集 apiserver 指标，含 TYPE family 定义行
+    what: 实测 apiserver_ 指标族 149 个，其中 apiserver_request_duration_seconds、apiserver_request_total、apiserver_flowcontrol_request_wait_duration_seconds、apiserver_flowcontrol_current_inqueue_requests 均存在（5/14 覆盖）；scheduler/kubelet/workqueue 类指标不在 apiserver /metrics 端点，未观测
+    covers: [状态、事件与日志语义]
 source: Kubernetes 官方指标参考；kubelet、kube-proxy 与 workqueue 的指标名来自二手资料
 ---
 # 控制面与节点组件指标排查参考

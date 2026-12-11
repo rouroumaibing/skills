@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方 RBAC 授权文档", "RBAC 在 rbac.authorization.k
 aliases: [RBAC, 权限, 授权, Role, ClusterRole, RoleBinding, ClusterRoleBinding, 服务账号权限, 防提权, 聚合角色, can-i, "403", 角色绑定, 最小权限]
 related: [oss/k8s-apiserver.md, oss/monitoring-pipeline.md, oss/k8s-certs.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Using RBAC Authorization」（kubernetes.io 的 reference/access-authn-authz/rbac 页，含多个站点副本与版本）
     what: RBAC 授权使用 rbac.authorization.k8s.io API 组驱动授权决定，允许通过 Kubernetes API 动态配置策略；RBAC API 声明四类对象：Role、ClusterRole、RoleBinding、ClusterRoleBinding；Role 或 ClusterRole 包含一组权限规则，权限是纯叠加的，没有拒绝规则；规则由 apiGroups、resources、verbs 组成，空字符串的 apiGroups 表示核心 API 组；RoleBinding 可以引用 ClusterRole，把该 ClusterRole 定义的权限授予 RoleBinding 所在命名空间内的资源；要在整个集群授权需用 ClusterRoleBinding；ClusterRole 还可用于集群范围的资源与非资源 URL；绑定的 subjects 可以是多个，用户与组的名字区分大小写；绑定创建后不能修改它引用的 Role 或 ClusterRole，原因是这样可以授予某人更新既有绑定对象的权限去管理 subjects 列表，而又不能改变授予的角色，要换角色必须删除后重建，kubectl auth reconcile 可创建或更新包含 RBAC 对象的清单并在需要时处理删除重建；聚合 ClusterRole 让父级 ClusterRole 通过标签选择器自动继承其他 ClusterRole 的规则，如标签 rbac.authorization.k8s.io/aggregate-to-admin 与 aggregate-to-edit；Kubernetes 防止提权，只有在已拥有该角色包含的全部权限（同一作用域内）等条件下才能修改角色；这些对象按设计施加访问限制，学习阶段改集群时要留意这些限制可能阻止某些改动；RBAC 授权器可通过 AuthorizationConfiguration 的 authorizers 列表（类型 RBAC）配置
@@ -17,6 +17,9 @@ evidence:
   - run: 二手资料：Cloudfleet 的 RBAC 指南、grokdatum 的 RBAC 要点、docsops 的 RBAC 笔记、kubernetes-docs.pages.dev 的 RBAC 页（均非官方文档，待对照官方 RBAC 页与 kubectl 参考）
     what: 没有任何绑定授予所需权限时请求被拒绝，即隐式拒绝，要收回访问只能删除授予它的绑定；system:masters 组通过 API 服务器里硬编码的绑定获得 cluster-admin，不能通过 API 删除，且绕过授权（含 RBAC），不应出现在任何人的日常凭据里；服务账号的用户名形如 system:serviceaccount 加命名空间与名字，某命名空间下的全部服务账号属于组 system:serviceaccounts 加命名空间；创建或更新角色与绑定时的提权限制可通过 escalate 与 bind 动词放行；kubectl auth can-i 可用 --as 指定身份检查某个权限，用 --list 列出某身份在命名空间内可做的全部操作；默认的面向用户的 ClusterRole 有 cluster-admin、admin、edit、view；RoleBinding 里的服务账号 subject 可以位于与绑定不同的命名空间；Node 授权与 NodeRestriction 是针对 kubelet 的另一层限制
     covers: [资源匹配关系 R3, 资源匹配关系 R7, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L4]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：kubectl --as=system:anonymous 与 --as=system:serviceaccount:kb-probe:probe-low 分别访问 Pod 资源
+    what: 实测两种非授权身份均返回 403 Forbidden，错误信息写明身份与动词、资源、命名空间，与条目对 403 的语义描述一致
+    covers: [状态、事件与日志语义 403 Forbidden]
 source: Kubernetes 官方 RBAC 文档；system:masters、can-i 与服务账号命名细节来自二手资料
 ---
 # RBAC排查参考

@@ -9,11 +9,14 @@ versions: ["Kubernetes v1.30 至 v1.35 文档", "iptables 模式自 v1.28 起只
 aliases: [kube-proxy, 服务代理, 代理模式, proxy mode, iptables 模式, ipvs 模式, nftables 模式, 虚拟 IP 实现]
 related: [oss/k8s-service.md, oss/k8s-network.md, oss/cilium.md, oss/metrics-control-plane.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「Virtual IPs and Service Proxies」（kubernetes.io 的 v1.30、v1.31、v1.34 版本与最新版）
     what: 每个节点运行 kube-proxy 并监听 Service 与 EndpointSlice，对 ExternalName 以外的类型实现虚拟 IP；Linux 有 iptables、ipvs、nftables 三种模式，Windows 只有 kernelspace；iptables 模式为每个 Service 和每个端点建规则，默认随机选后端或按会话亲和，经 ClusterIP 访问不改写客户端 IP，经 NodePort 或负载均衡则会改写；v1.28 起只更新有变化的部分；minSyncPeriod 与 syncPeriod 的作用；ipvs 基于 netfilter hook 与哈希表，调度算法有多种，v1.35 起 deprecated，原因是内核 IPVS 接口与 Service 语义不匹配、无法正确实现所有边缘情形；nftables 模式被定位为 iptables 与 ipvs 的替代；kube-proxy 自带的清理功能不是正式特性，退出后内核规则可能残留
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R6, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L4]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：port-forward 到 kube-proxy Pod 的 10249 端口，curl /metrics 采集指标名
+    what: 实测 kubeproxy_ 指标族 27 个，含 kubeproxy_sync_proxy_rules_duration_seconds（histogram 基名，在 TYPE 定义行）；证实该指标名在当前版本真实存在
+    covers: [状态、事件与日志语义]
 source: Kubernetes 官方文档（Virtual IPs and Service Proxies）
 ---
 # kube-proxy排查参考

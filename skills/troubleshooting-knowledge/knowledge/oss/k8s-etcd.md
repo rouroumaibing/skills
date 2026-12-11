@@ -9,7 +9,7 @@ versions: ["etcd 官方 FAQ 的 v3.2 与 v3.4 版本", "心跳与选举超时的
 aliases: [etcd, raft, 空间配额, 配额, NOSPACE, 压缩, compaction, 碎片整理, defrag, 法定人数, quorum, 选主, 领导者, 控制面存储, 数据库大小]
 related: [oss/k8s-apiserver.md, oss/k8s-node.md, oss/k8s-certs.md, oss/containerd.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: etcd 官方 FAQ（etcd.io 的 v3.2 与 v3.4 文档）
     what: "为防止性能下降或键值存储被意外压垮，etcd 默认强制 2GB 的存储配额，可调至 8GB；集群需要多数成员即法定人数就更新达成一致，n 个成员的法定人数为 n 除以 2 再加 1，对任何奇数大小的集群增加一个节点总会使达成法定人数所需节点数增加；若领导者把一次 raft 日志落盘要花一分钟，而选举超时只有一秒，即使领导者能在选举间隔内处理网络消息，它也实际不可用，因为无法提交新提案，在等慢磁盘；空间不足时 etcd 触发空间配额告警以保护集群免受进一步写入，告警期间对写请求返回 mvcc: database space exceeded；从空间配额告警中恢复的步骤依次是压缩 etcd 的历史、对每个 etcd 端点做碎片整理、解除告警"
@@ -17,6 +17,9 @@ evidence:
   - run: 二手资料：腾讯云开发者社区的 etcd 集群文章、OneUptime 的 etcd 空间不足与数据库大小文章、Netdata 的 API 服务器 etcd 延迟指南（均非官方文档，待对照 etcd 官方运维与调优文档）
     what: 心跳间隔默认 100 毫秒、选举超时默认 1000 毫秒，推荐选举超时不小于心跳的 5 倍；etcd 默认不自动压缩，需用启动参数设置自动压缩的保留量与模式（周期或按修订），或手动压缩，否则数据库增大并触发空间不足；碎片整理期间若耗时超过选举超时，集群可能进入重新选主；配额设为 8GB 是推荐上限；空间不足时 API 服务器与 kubectl 报同样的错误，etcd 日志里能看到告警被触发；告警被设置后写操作被拒绝而读不受影响，释放空间后必须显式解除告警；Kubernetes API 服务器自带的 etcd 压缩间隔参数应与 etcd 自身的自动压缩保持一致、不冲突；监控指标包括 etcd_mvcc_db_total_size_in_bytes 与 etcd_server_quota_backend_bytes 之比、etcd_disk_wal_fsync_duration_seconds、etcd_disk_backend_commit_duration_seconds、etcd_server_leader_changes_seen_total 与 etcd_request_duration_seconds；压缩与碎片整理会带来可预期的延迟尖峰；kubeadm 部署下 etcd 的证书位于 /etc/kubernetes/pki/etcd 目录
     covers: [资源匹配关系 R2, 资源匹配关系 R6, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L4, 逐环节排查 L5]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：port-forward 到 etcd 2379，用节点 hostPath 读取的 CA/server 证书经 mTLS 直连 /metrics
+    what: 实测 etcd 指标族 126 个，其中 etcd_mvcc_db_total_size_in_bytes、etcd_disk_wal_fsync_duration_seconds、etcd_server_leader_changes_seen_total 均真实存在；单副本环境无法验证 raft 领导者选举的运行时变化，仅证实指标名存在
+    covers: [状态、事件与日志语义 etcd 指标]
 source: etcd 官方 FAQ；默认超时、压缩参数、指标阈值与证书路径来自二手资料
 ---
 # etcd排查参考

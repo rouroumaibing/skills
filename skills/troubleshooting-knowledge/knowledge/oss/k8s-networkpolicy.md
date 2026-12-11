@@ -17,6 +17,9 @@ evidence:
   - run: 二手资料：Virtuozzo 的 Kubernetes 网络策略使用指南（厂商文档，非官方，待核对 flannel 上游说明）
     what: flannel 网络插件不支持使用网络策略；需要策略时应使用支持它的插件
     covers: [资源匹配关系 R1]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：分别在默认 bridge/host-local CNI 与安装 Calico 后，对目标 Pod（httpd 监听）先测无策略基线连通，再应用 deny-all Ingress 策略复测
+    what: 实测两种 CNI 下 deny-all 后流量均未被拒绝（基线通、加策略仍通），条目所述「策略隔离」在该环境未成立；Calico 节点 Ready、IPPool 已建、felix 收到 ActivePolicyUpdate，但 workload endpoint 报 operUp=false status=down，根因为该虚拟化内核的 veth operstate 限制，属环境特例；本证据为负面观测，不用于 confidence 升级
+    covers: [状态、事件与日志语义 隔离状态]
 source: Kubernetes 官方文档（Network Policies）；flannel 不执行策略一条来自二手资料
 ---
 # NetworkPolicy排查参考

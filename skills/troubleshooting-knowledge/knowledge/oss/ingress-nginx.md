@@ -9,7 +9,7 @@ versions: ["ingress-nginx 官方文档的工作原理页与代码概览", "该�
 aliases: [ingress-nginx, nginx ingress, nginx 入口控制器, Ingress NGINX, nginx.conf 生成, 注解, annotations, 默认后端, default backend, 准入 webhook, 存量 Ingress]
 related: [oss/k8s-ingress.md, oss/k8s-service.md, oss/k8s-gateway-api.md, oss/envoy-gateway.md, oss/k8s-network.md, oss/k8s-pod.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: ingress-nginx 官方文档「How it works」与「Code Overview」（kubernetes.github.io/ingress-nginx 的页面，及其文档仓库对应提交）
     what: 控制器的目标是组装出配置文件 nginx.conf，配置变化后通常要重新加载 NGINX，但只影响上游配置（如部署应用时的 Endpoints 变化）的改动不重载，借助 lua-nginx-module 实现；控制器先建立模型，新模型与当前相同则不生成新配置也不重载，仅端点不同则用 HTTP POST 把新的端点列表发给 NGINX 内的 Lua 处理器并仍不重载，差异超出端点则按新模型生成新的 NGINX 配置、替换当前模型并触发重载；模型里包含按主机名建立的服务器列表与上游列表，多个 Ingress 为同一主机定义不同路径时控制器会合并；注解作用于所在 Ingress 的全部路径，不同 Ingress 的注解定义互不共享；需要重载的情形包括影响范围超出上游配置的注解变化、Ingress 里路径的增删、Ingress 或 Service 或 Secret 被删除，而 load-balance 这类注解的变化不需要重载；每次端点变化控制器从所见的全部 Service 取回端点并生成后端对象，发给 NGINX 内的 Lua 处理器，每个请求由 balancer_by_lua 阶段的 Lua 代码选出上游并套用配置的负载均衡算法；控制器按同步循环模式工作，会对全部匹配对象应用配置，因此某个 Ingress 配置有误（例如 configuration-snippet 注解有语法错误）会使生成的配置无效、不重载，之后所有 Ingress 的变更都不再被采纳；为避免这种情况可选地开启校验型准入 webhook，它把新到的 Ingress 加入列表、生成配置并调用 NGINX 检查语法；证书与端点的变化都通过向 NGINX 内部端点提交载荷由 Lua 动态处理；Lua 部分还负责动态证书、金丝雀流量切分与自定义负载均衡；nginx.tmpl 的 Go 模板把配置渲染成最终的 nginx.conf
@@ -20,6 +20,9 @@ evidence:
   - run: 二手资料：StackHarbor 的 ingress-nginx 知识库文章、华为云 CCE 的 NGINX Ingress 文档（均非官方文档，待对照 ingress-nginx 官方说明）
     what: Ingress 通过 ingressClassName 为 nginx 选择该控制器，旧的 kubernetes.io/ingress.class 注解仍可用但已弃用；看到 default-backend-404 而不是应用，说明 Ingress 没有选中该控制器，常见原因是缺少 ingressClassName 或残留旧注解；可用注解的前缀为 nginx.ingress.kubernetes.io，例如 proxy-body-size、proxy-read-timeout、ssl-redirect、limit-rps 与 rewrite-target；默认后端会返回 default backend - 404；准入 webhook 开启后会拦截配置不合规的 Ingress，其证书由准入的创建与补丁两个 Job 维护；命名空间示例为 ingress-nginx
     covers: [资源匹配关系 R1, 资源匹配关系 R7, 逐环节排查 L1, 逐环节排查 L4, 逐环节排查 L5]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：部署 ingress-nginx 控制器，port-forward 到 80 端口访问未匹配路径，并采集控制器日志与事件
+    what: 实测返回 nginx 默认后端 404；控制器日志出现 Configuration changes detected, backend reload required 与 Backend successfully reloaded，并产生 RELOAD 事件，证实「重载」行为在该版本真实发生；413/502/503/504 未制造对应后端响应，未观测
+    covers: [状态、事件与日志语义 默认后端 404 重载]
 source: ingress-nginx 官方文档与 Kubernetes 官方博客；注解清单与默认后端细节来自二手资料
 ---
 # ingress-nginx排查参考

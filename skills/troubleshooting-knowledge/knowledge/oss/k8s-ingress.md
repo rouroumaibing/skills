@@ -9,7 +9,7 @@ versions: ["Kubernetes v1.19 起 Ingress API 稳定", "文档依据 v1.31 API �
 aliases: [Ingress, 入口, 七层入口, IngressClass, 入口控制器, ingress controller, 路径匹配, pathType, 默认后端, 主机名匹配, 通配符域名, SNI]
 related: [oss/k8s-service.md, oss/k8s-gateway-api.md, oss/k8s-network.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「Ingress」概念页（kubernetes.io 的最新版与 v1.35 版）
     what: Ingress 是管理集群外访问 Service 的 API 对象，通常为 HTTP，API 自 v1.19 稳定且项目没有移除它的计划；规则先匹配主机名再匹配路径；pathType 有 Exact（精确且区分大小写）、Prefix（按斜杠分段逐段匹配且区分大小写）与 ImplementationSpecific（交给 IngressClass 决定）；多条路径同时匹配时取最长，长度相同时 Exact 优先于 Prefix；Prefix 不按字符串前缀匹配；通配符主机名只覆盖单个 DNS 标签；没有规则时必须指定 defaultBackend，未设置时未匹配请求的处理由控制器决定，defaultBackend 通常是控制器自身的配置项；未写 ingressClassName 时应定义默认 IngressClass，部分控制器没有 IngressClass 也能工作，项目仍建议定义默认类
@@ -20,6 +20,9 @@ evidence:
   - run: "Kubernetes 官方博客「Ingress NGINX Retirement: What You Need to Know」（kubernetes.io）"
     what: kubernetes/ingress-nginx 这个控制器项目已经退役，退役后不再有发布、缺陷修复与安全更新；已有部署仍可继续运行；Ingress API 本身不受影响；官方建议迁移到其他方案，如 Gateway API 的实现
     covers: [边界与置信度说明, 是什么]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：部署 ingress-nginx 控制器，port-forward 到 80 端口访问未匹配任何 Ingress 规则的路径
+    what: 实测返回 nginx 默认后端 404（<center><h1>404 Not Found</h1></center><hr><center>nginx</center>），与条目对默认后端 404 的语义描述一致
+    covers: [状态、事件与日志语义 default backend 404]
 source: Kubernetes 官方文档（Ingress 概念页与 API 参考）与官方博客
 ---
 # Ingress排查参考

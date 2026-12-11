@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方 Pod QoS 页的 v1.28 至 v1.36 版本与 Node-pres
 aliases: [资源请求, 资源限制, requests, limits, QoS, Guaranteed, Burstable, BestEffort, OOM, OOMKilled, CPU 限流, throttling, 驱逐, eviction, 节点压力, 软驱逐, 硬驱逐]
 related: [oss/k8s-pod.md, oss/k8s-node.md, oss/k8s-scheduling.md, oss/k8s-workload.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Pod Quality of Service Classes」（kubernetes.io 的 v1.28、v1.32、v1.33、v1.34、v1.36 版本）
     what: Kubernetes 依据容器的资源请求与限制为每个 Pod 分配 QoS 等级，等级有 Guaranteed、Burstable 与 BestEffort；QoS 等级被用来决定节点承受压力时驱逐哪些 Pod，节点资源耗尽时先驱逐 BestEffort，其次 Burstable，最后 Guaranteed；因资源压力而驱逐时，只有超出资源请求的 Pod 才是驱逐候选；不满足 Guaranteed 条件、且至少有一个容器有内存或 CPU 的请求或限制（或 Pod 级有内存或 CPU 的请求或限制）的 Pod 属于 Burstable，Burstable 的 Pod 可包含没有任何请求与限制的容器，因此可能尝试使用任意多的节点资源，且只在所有 BestEffort 被驱逐之后才会被驱逐；BestEffort 的 Pod 没有任何内存或 CPU 的限制与请求，容器请求其他类型资源（非 CPU 与内存）仍属 BestEffort，可使用节点上未被明确分配的资源；基于 cgroup v2 的 Memory QoS 自 v1.22 起为 alpha，默认关闭，用内存请求与限制设置 memory.min 等接口
@@ -23,6 +23,9 @@ evidence:
   - run: 二手资料：OneUptime、Mintlify、KodeKloud、VSHN 与阿里云开发者社区关于资源管理与 QoS 的文章（均非官方文档，待对照官方 Resource Management 页）
     what: 请求保证容器最少可用的资源并用于调度，限制是容器最多可用的资源，QoS 由 Kubernetes 推断而非直接设置；CPU 超过限制时容器被限流而不被终止，内存超过限制时容器可能被 OOM 杀掉，内存限制是被动执行的；Guaranteed 要求每个容器的 CPU 与内存都同时设置请求与限制且二者相等，请求与限制不相等或只设了请求属于 Burstable；内存请求为调度预留容量并影响驱逐决策；驱逐信号对应 MemoryPressure、DiskPressure、PIDPressure 等节点状况；kubelet 与运行时的 OOM 评分被设得很低，基础容器与 kubelet 分别为 -998 与 -999 等
     covers: [资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L6]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：创建 memory limit 64Mi 的 Pod 制造 OOM，用字符串拼接累积匿名内存触发终止
+    what: 实测容器 state.terminated.reason=OOMKilled、exitCode=137（cgroup v2 memory.max=67108864 生效）；观测证实 OOMKilled 与 137 在当前环境真实出现，QoS 等级与驱逐信号为语义断言未运行时验证
+    covers: [状态、事件与日志语义 OOMKilled 137]
 source: Kubernetes 官方文档（Pod QoS、Node-pressure Eviction）与设计文档存档；运行期限流与 OOM 行为来自二手资料
 ---
 # 资源与QoS排查参考

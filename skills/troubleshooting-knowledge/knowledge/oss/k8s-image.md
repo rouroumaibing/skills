@@ -9,11 +9,14 @@ versions: ["Kubernetes 官方 Images 概念页的 v1.29、v1.32、v1.33、v1.34�
 aliases: [镜像拉取, 镜像, ImagePullBackOff, ErrImagePull, imagePullPolicy, imagePullSecrets, 私有仓库, 镜像仓库, 拉取策略, latest 标签, 镜像摘要, digest, 预拉取镜像]
 related: [oss/k8s-pod.md, oss/containerd.md, oss/k8s-workload.md, oss/k8s-node.md, oss/k8s-rbac.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Images」概念页（kubernetes.io 的 v1.29、v1.32、v1.33、v1.34、v1.36 版本与中文版）
     what: 镜像名没写仓库主机名时 Kubernetes 认为是 Docker 公共仓库，可在容器运行时配置里设置默认镜像仓库来改变；没写标签时认为是 latest；同时写了标签与摘要时只用摘要拉取；对象首次创建时若没显式指定拉取策略，策略由字段与标签决定：省略 imagePullPolicy 且标签是 latest 或没有标签，自动设为 Always，省略且指定了非 latest 的标签，自动设为 IfNotPresent，指定了摘要时设为 IfNotPresent；imagePullPolicy 的值在对象首次创建时设定，之后镜像标签或摘要变化不会更新它，例如用非 latest 标签创建 Deployment 再改成 latest 标签，策略不会变成 Always，必须手动修改；三种取值：IfNotPresent 只在本地不存在时拉取，Always 每次启动容器时 kubelet 请求容器运行时拉取镜像（较新版本文档）或查询仓库把名字解析为摘要（较早版本文档），若所有层已存在运行时使用缓存而不重复下载，kubelet 自己不检查镜像是否在本地缓存，总是交给运行时；Never 不尝试获取，本地存在就启动，否则启动失败；运行时的缓存语义让 Always 在仓库可靠可访问时也很高效；生产环境应避免使用 latest 标签，因为难以追踪运行的版本，也难以正确回滚，应指定有意义的标签或摘要；要强制每次都拉取可以：设为 Always、省略策略并用 latest 标签、省略策略与标签、或启用 AlwaysPullImages 准入控制器；容器因 ImagePullBackOff 处于 Waiting 状态，表示无法拉取镜像，原因包括镜像名无效或从私有仓库拉取却没有 imagePullSecret；BackOff 表示 Kubernetes 会持续重试并逐步加大延迟，直到编译进去的上限 300 秒即 5 分钟；访问私有仓库的做法有：配置节点向私有仓库认证（所有 Pod 都可读取任何已配置的私有仓库，需要集群管理员配置节点）、kubelet 凭据提供程序动态获取凭据（以 exec 插件方式配置）、预拉取镜像（所有 Pod 都能用节点上缓存的镜像，需要所有节点的 root 权限）、在 Pod 里设置 imagePullSecrets、厂商特定或本地扩展；kubelet 默认串行拉取镜像，一次只向镜像服务发一个拉取请求，serializeImagePulls 为 false 时可并行（v1.32 为 beta），maxParallelImagePulls 限制同时拉取的镜像数，超出的要等待；kubelet 从不为同一个 Pod 并行拉取多个镜像，但启用并行拉取时会为不同 Pod 并行拉取各自不同的镜像；v1.29 起有按 RuntimeClass 拉取镜像的 alpha 支持，默认关闭
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R6, 资源匹配关系 R7, 资源匹配关系 R8, 资源匹配关系 R9, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 控制面下发路径 P5, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L4, 逐环节排查 L5, 逐环节排查 L6]
+  - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：创建拉取不存在 tag 的 Pod，kubectl get pods 采集 state.waiting.reason
+    what: 实测 state.waiting.reason=ImagePullBackOff；ErrImagePull（初次拉取失败）与 300 秒退避上限未单独捕获
+    covers: [状态、事件与日志语义 ImagePullBackOff]
 source: Kubernetes 官方 Images 概念页
 ---
 # 镜像与仓库排查参考
