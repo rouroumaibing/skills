@@ -223,7 +223,7 @@ flowchart LR
 | 授权配置 | 授权器列表，类型含 RBAC，顺序有意义 | 决定哪个授权器先判断 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方 RBAC 文档给出四类对象、纯叠加、RoleBinding 引用 ClusterRole、roleRef 不可变及其原因、聚合角色、防提权、授权配置；system:masters 的硬编码绑定、can-i 的用法、服务账号命名、默认角色来自二手资料。没有做过运行时取证。
+- **来源**：Kubernetes 官方 RBAC 文档给出四类对象、纯叠加、RoleBinding 引用 ClusterRole、roleRef 不可变及其原因、聚合角色、防提权、授权配置；system:masters 的硬编码绑定、can-i 的用法、服务账号命名、默认角色来自二手资料。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：服务账号的用户名与所属组的命名；escalate 与 bind 动词的精确语义；system:masters 的绕过范围；403 错误信息的精确格式；默认 ClusterRole 的清单。
 - **版本差异**：授权配置文件（AuthorizationConfiguration）在较新版本才支持，旧版本只用启动参数。
 - **未覆盖**：资源名与子资源的细粒度规则；Node 授权与 NodeRestriction；impersonation；webhook 授权器；审计日志里的 RBAC 事件；多租户的 RBAC 设计；默认 ClusterRole 的完整规则；引导与自举时的权限。

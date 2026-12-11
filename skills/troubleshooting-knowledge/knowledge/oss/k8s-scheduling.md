@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方 kube-scheduler 与调度概念页（v1.32、v1.36 
 aliases: [调度, 调度器, kube-scheduler, Pending, FailedScheduling, 过滤, 打分, 抢占, preemption, 污点, 容忍, nodeSelector, 亲和性, 反亲和, 拓扑分布, 调度框架]
 related: [oss/k8s-pod.md, oss/k8s-node.md, oss/k8s-resources.md, oss/k8s-storage.md, oss/k8s-workload.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Kubernetes Scheduler」与调度、抢占与驱逐概念页（kubernetes.io 的 v1.32、v1.36 与最新版，含其打印页），及 kube-scheduler 配置类型的源码注释（kubernetes 仓库）
     what: 调度是让 Pod 匹配到节点以便 kubelet 运行它；调度器监视尚未分配节点的新建 Pod，为每个这样的 Pod 负责找到合适的节点；kube-scheduler 分过滤与打分两步选节点，过滤找出可行节点，没有任何节点合适时 Pod 保持未调度直到调度器能放置它，打分对通过过滤的节点按生效的打分规则排名，选出得分最高者，得分相同则随机选一个；过滤的例子是检查候选节点可用资源是否满足 Pod 的资源请求；调度配置通过 profile 把插件挂在各扩展点，包括 QueueSort、PreFilter、Filter、PostFilter、PreScore、Score、Reserve、Permit、Bind 等，PostFilter 只在没有找到可行节点时调用；Pod 通过 schedulerName 选择 profile，不指定则由默认调度器处理；percentageOfNodesToScore 控制找到多少可行节点后就停止继续查找，为 0 时按集群规模取 5% 到 50%，调度器总会至少尝试找到最少数量的可行节点；podMaxBackoffSeconds 默认 10 秒，是无法调度的 Pod 的最大退避；抢占是终止较低优先级的 Pod 以让较高优先级的 Pod 得以调度；节点选择约束中 nodeSelector 是最简单的推荐形式，亲和性的 required 类规则要求节点标签满足条件，preferred 类只影响偏好；kubernetes.io/hostname 的值在不同环境可能等于节点名也可能不同；NodeRestriction 准入插件阻止 kubelet 修改带 node-restriction.kubernetes.io 前缀的标签
@@ -17,6 +17,10 @@ evidence:
   - run: 二手资料：StackHarbor、Resolve.ai、AdamTheAutomator 与 OneUptime 的 Pending Pod 排障文章（均非官方文档，待对照所用版本的调度器源码与官方说明）
     what: 排查 Pending 要先看 describe 输出里的 FailedScheduling 事件，消息形如 0/3 nodes are available 后接按原因汇总的计数，例如 2 Insufficient cpu 加 3 个节点有未被容忍的污点，其中 0/3 表示三个节点没有一个通过过滤；常见原因文本有 Insufficient cpu 与 Insufficient memory、node(s) had untolerated taint、node(s) didn't match Pod's node affinity/selector、pod has unbound immediate PersistentVolumeClaims、didn't match pod topology spread constraints、node(s) didn't satisfy existing pods anti-affinity rules；抢占结果会附在后面，如 preemption 后接 No preemption victims found for incoming pod；抢占失败的常见原因是优先级不够、PreemptionPolicy 设为 Never、或抢占会违反 PDB；PVC 未绑定常因 StorageClass 不存在、供应器没有权限、云上配额用尽、访问模式或容量不匹配；节点自动扩缩容场景下，选择器或容忍与新节点不匹配会使 Pod 继续 Pending；系统关键 Pod 的优先级以十亿计，优先级为 0 的 Pod 不会抢占任何东西；要求每个可用区一个副本且各区已有副本时多余副本无法调度
     covers: [资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R6, 资源匹配关系 R8, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L6]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：分别创建 nodeSelector 不匹配、节点带 NoSchedule 污点且无容忍、CPU 请求 100、拓扑分布无法满足的 Pod，并给 worker 打自定义 NoSchedule 污点、给另一 worker cordon，采集 kubectl describe pod 与 kubectl get events
+    what: v1.37 事件原文含 0/3 nodes are available、Insufficient cpu、untolerated taint(s)、didn't match Pod's node affinity/selector、didn't match pod topology spread constraints、No preemption victims found for incoming pod、node(s) were unschedulable；不满足条件的 Pod 持续 Pending，条件满足后 Pod 被绑定并进入 Running。事件文本 taint(s) 与条目 canonical 取值 untolerated taint 同义；preemptionPolicy 与 unbound PersistentVolumeClaims 未在本次取证中出现
+    covers: [资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R8, 逐环节排查 L2, 逐环节排查 L3, 状态、事件与日志语义 FailedScheduling]
+
 source: Kubernetes 官方文档与调度器配置源码注释；事件文本与抢占失败原因来自二手资料
 ---
 # 调度排查参考
@@ -226,6 +230,7 @@ flowchart LR
 
 ## 边界与置信度说明
 - **来源**：Kubernetes 官方 kube-scheduler 与调度概念页（多个版本）以及调度器配置类型的源码注释；FailedScheduling 事件文本的具体措辞、各类原因的说明、抢占失败的原因来自二手资料，官方页没有逐条列出。
+- **运行时取证**：kind 多节点集群下 FailedScheduling 事件覆盖资源不足、选择器不匹配、未容忍污点、拓扑分布与抢占失败。
 - **〔待复核〕项**：事件文本在各版本的精确措辞；污点与容忍的细节；拓扑分布与反亲和的具体报错；PVC 与卷拓扑对调度的限制；抢占与 PDB 的关系。
 - **版本差异**：事件文本随版本变化，如较新版本的 untolerated taint 与较早版本的 had taint 且 the pod didn't tolerate；调度框架的扩展点与默认插件随版本增加。
 - **未覆盖**：各过滤与打分插件的完整清单与权重；拓扑感知的工作负载调度（较新版本的 alpha 特性）；多调度器并存的配置；Pod Overhead；节点自动扩缩容与调度的配合；调度器指标与日志。

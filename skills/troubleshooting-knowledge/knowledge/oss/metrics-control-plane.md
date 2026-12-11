@@ -220,7 +220,7 @@ flowchart LR
 | 抓取权限 | 部分端点需要认证 | 缺凭据则抓取失败 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方指标参考（v1.33、v1.34、v1.36 及最新版）给出 apiserver、流控、scheduler、节点控制器、Job 控制器的指标与稳定性；kubelet、kube-proxy、workqueue 的指标名取自微软 Azure Monitor 的默认采集清单，不是 Kubernetes 官方文档。没有做过运行时取证。
+- **来源**：Kubernetes 官方指标参考（v1.33、v1.34、v1.36 及最新版）给出 apiserver、流控、scheduler、节点控制器、Job 控制器的指标与稳定性；kubelet、kube-proxy、workqueue 的指标名取自微软 Azure Monitor 的默认采集清单，不是 Kubernetes 官方文档。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：WATCH 请求与普通请求的区别；kubelet 与 kube-proxy 各指标的精确含义；workqueue 指标的标签；托管采集的默认行为；各指标的告警阈值（本条不给阈值，因为取值依赖集群规模）。
 - **版本差异**：BETA 指标可能随版本改名或调整；kubelet 与 kube-proxy 指标名以所用版本的实际 /metrics 输出为准。
 - **未覆盖**：etcd 指标（见 etcd排查参考）；工作负载与容器指标；网络与入口组件指标；指标的基数与成本控制；告警规则的具体写法；各组件的抓取端口与认证方式。

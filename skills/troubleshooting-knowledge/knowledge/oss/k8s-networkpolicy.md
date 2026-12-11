@@ -9,7 +9,7 @@ versions: ["Kubernetes v1.33 至 v1.36 文档", "策略是否被执行、如何�
 aliases: [NetworkPolicy, 网络策略, 网络隔离, 默认拒绝, default deny, 入向策略, 出向策略, 策略叠加, podSelector, namespaceSelector]
 related: [oss/k8s-network.md, oss/k8s-service.md, oss/k8s-dns.md, oss/k8s-cni.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「Network Policies」（kubernetes.io 的最新版与 v1.33、v1.35、v1.36 版本）
     what: NetworkPolicy 在三层或四层控制 Pod 之间以及 Pod 与外部的流量，只作用于至少一端是 Pod 的连接；策略由网络插件实现，没有实现它的控制器时创建策略没有任何效果；Pod 默认对入向和出向都不隔离，只要有策略选中该 Pod 且 policyTypes 含 Ingress 就对入向隔离，含 Egress 就对出向隔离，两个方向独立声明；未写 policyTypes 时总会设为 Ingress，有出向规则时再加 Egress；多条策略的效果取并集，没有冲突，与评估顺序无关；一个连接要成功，源端的出向和目的端的入向都必须允许，已允许连接的回包隐式允许；空的 podSelector 选中策略所在命名空间的全部 Pod；from 与 to 里 podSelector 选同命名空间的 Pod，namespaceSelector 选所选命名空间的全部 Pod，同一条目里同时写二者表示指定命名空间里的指定 Pod，分成两个条目则是并列关系；ipBlock 用于集群外地址，因为 Pod IP 不稳定；没有任何策略时命名空间内所有入向和出向流量都放行；入口与出口机制常需改写包的源或目的地址，地址改写发生在策略处理之前还是之后没有定义，随网络插件、云厂商、Service 实现而异，经 Service IP 被改写成集群外地址的出向连接是否受 ipBlock 策略约束也不确定；拿不准时可用 kubectl describe 查看策略被如何解释
@@ -20,6 +20,10 @@ evidence:
   - run: Kubernetes 单节点集群（kubeadm v1.36.1）运行时观测：分别在默认 bridge/host-local CNI 与安装 Calico 后，对目标 Pod（httpd 监听）先测无策略基线连通，再应用 deny-all Ingress 策略复测
     what: 实测两种 CNI 下 deny-all 后流量均未被拒绝（基线通、加策略仍通），条目所述「策略隔离」在该环境未成立；Calico 节点 Ready、IPPool 已建、felix 收到 ActivePolicyUpdate，但 workload endpoint 报 operUp=false status=down，根因为该虚拟化内核的 veth operstate 限制，属环境特例；本证据为负面观测，不用于 confidence 升级
     covers: [状态、事件与日志语义 隔离状态]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker，Calico v3.30.0，podSubnet 与 kind 默认网段一致）运行时观测：同节点与跨节点客户端对 httpd 目标 Pod 做基线访问，依次应用 deny-all Ingress 与带 podSelector+ports 的 allow 策略
+    what: 基线三者均通；deny-all 后三者均超时；追加 allow 后 role=client 的同节点与跨节点客户端恢复 ok，role=other 仍超时。策略 spec 的 policyTypes、podSelector、Ingress 可在 kubectl get networkpolicies -o yaml 中指认；namespaceSelector、ipBlock、Egress 与地址改写顺序未观测。此前 Docker Desktop kubeadm 单节点的负面观测仍保留，不冲突
+    covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R5, 资源匹配关系 R6, 控制面下发路径 P2, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3]
+
 source: Kubernetes 官方文档（Network Policies）；flannel 不执行策略一条来自二手资料
 ---
 # NetworkPolicy排查参考
@@ -183,7 +187,7 @@ flowchart LR
 | ipBlock | 用于集群外地址 | 不适合用来指定 Pod IP |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方 NetworkPolicy 概念页的多个版本，没有做过运行时取证。flannel 本身不执行策略一条来自厂商文档，不是官方原文。
+- **来源**：Kubernetes 官方 NetworkPolicy 概念页的多个版本，已有运行时取证，见 frontmatter evidence。flannel 本身不执行策略一条来自厂商文档，不是官方原文。
 - **〔待复核〕与〔推论〕项**：flannel 的说明待对照其上游文档；标签变化后策略重新计算的时延；"出向被隔离后解析失败"由官方的隔离语义推出，没有对应的官方原话。
 - **版本差异**：官方文档各版本的语义一致；各插件对 SCTP、策略日志、扩展策略资源的支持各不相同。
 - **未覆盖**：节点本地流量与探针流量如何处理；hostNetwork Pod 的情形；各网络插件的扩展策略（如集群级策略、七层策略）；策略的可观测与日志；网络策略的审计。

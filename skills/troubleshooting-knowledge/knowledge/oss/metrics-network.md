@@ -225,7 +225,7 @@ flowchart LR
 | Ambient 的 waypoint | 没有则缺少七层请求指标 | 需要这些指标就要部署 waypoint |
 
 ## 边界与置信度说明
-- **来源**：CoreDNS 官方 prometheus 插件文档与 Envoy 官方集群统计文档；CoreDNS 的缓存与转发指标、ingress-nginx 与 Istio 的指标名与含义来自二手资料。没有做过运行时取证。
+- **来源**：CoreDNS 官方 prometheus 插件文档与 Envoy 官方集群统计文档；CoreDNS 的缓存与转发指标、ingress-nginx 与 Istio 的指标名与含义来自二手资料。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：CoreDNS 转发指标改名的具体版本；缓存命中率算法；ingress-nginx 各指标的精确含义与标签；Envoy 响应标志与统计项的对应关系（依据定义推出，官方未逐条写明）；Istio 的端口与指标细节；ingress-nginx 高负载下的内存问题。
 - **版本差异**：CoreDNS 的 view 与 plugin 标签只在较新版本出现；转发指标 forward 与 proxy 命名不同；Envoy 官方来源是较早版本，较新版本的统计名可能有增补。
 - **未覆盖**：Cilium、Calico、flannel 的指标；Hubble 的流指标；Envoy 的监听器与 HTTP 连接管理器统计；ingress-nginx 之外的入口控制器；告警阈值；指标的基数控制。

@@ -204,7 +204,7 @@ flowchart LR
 | tls | 只支持 443；多主机按 SNI 区分 | 主机名需与证书一致；secretName 可省略以只按 SNI 路由 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方 Ingress 概念页与 v1.31 API 参考，没有做过运行时取证。
+- **来源**：Kubernetes 官方 Ingress 概念页与 v1.31 API 参考，已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：多个控制器同时认领时的具体表现；后端写错时各控制器的具体响应；控制器翻译配置的细节。这些取决于控制器实现。
 - **版本差异**：旧版本主要用 ingress.class 注解指定控制器，新版本用 ingressClassName 与 IngressClass；两者并存时注解优先。
 - **控制器状态**：ingress-nginx 退役不改变 Ingress 的资源模型与本条的匹配规则；仍在用它的集群，排查时按本条核对规则，控制器私有行为另查对应的软件条目。F5 的 NGINX Ingress Controller 是另一个项目，名字相近，不受此影响。

@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方文档的 Deployment 滚动更新任务页（最新
 aliases: [工作负载, Deployment, ReplicaSet, StatefulSet, DaemonSet, 滚动更新, rollout, 回滚, rollback, 副本数, 进度期限, progressDeadlineSeconds, podManagementPolicy, partition, 金丝雀]
 related: [oss/k8s-pod.md, oss/k8s-scheduling.md, oss/k8s-storage.md, oss/k8s-service.md, oss/k8s-resources.md, oss/k8s-node.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方任务页「Update a Deployment Without Downtime」（kubernetes.io 的最新版与 v1.36 版本）
     what: 对 Deployment 的 .spec.template 做任何修改都会触发滚动更新，Kubernetes 用新配置创建新 Pod 并逐步终止旧 Pod；可暂停与恢复发布，暂停期间可以做多处修改，恢复时一并应用；RollingUpdate 策略的参数 maxUnavailable 与 maxSurge 默认都是 25%，可写绝对值或百分比，百分比以期望副本数为基数，maxUnavailable 向下取整、maxSurge 向上取整；如果发布在 .spec.progressDeadlineSeconds（默认 600 秒）内没有进展，Deployment 的 Progressing 状况被标为 False，发布停滞通常说明新 Pod 启动失败，可在 describe 输出的 Events 里诊断；Deployment 的修订历史保存在它所控制的 ReplicaSet 中，默认保留 10 个旧 ReplicaSet；每个修订的 CHANGE-CAUSE 取自 kubernetes.io/change-cause 注解
@@ -20,6 +20,10 @@ evidence:
   - run: 二手资料：OneUptime、StackHarbor、Open Exam Prep、liziu 与华为云 CCE 的工作负载文章（均非官方文档，待对照官方 Deployment、DaemonSet 概念页）
     what: Deployment 更新时控制器会计算 spec.template 的哈希并作为 pod-template-hash 加到新 ReplicaSet 的名字与其 Pod 的标签上，Pod 借此对应到 ReplicaSet；扩缩容不改变模板，只改当前 ReplicaSet 的副本数；maxSurge 与 maxUnavailable 不能同时为 0，maxUnavailable 为 0 能保证全程满容量但需要额外资源；发布停滞时状况为 Progressing 为 False、原因 ProgressDeadlineExceeded；Available 为 True 对应 MinimumReplicasAvailable；minReadySeconds 是新 Pod 保持就绪多久才算可用；rollout restart 在不改模板的情况下滚动重启；DaemonSet 的 Pod 由默认调度器调度，控制器给它注入匹配节点主机名的亲和性并自动追加对 not-ready、unreachable、磁盘压力、内存压力、不可调度等内置污点的容忍；DaemonSet 的 RollingUpdate 默认 maxUnavailable 为 1，v1.22 起支持 maxSurge；DaemonSet 用 nodeSelector 限定节点，节点增减时 Pod 自动跟随
     covers: [资源匹配关系 R9, 控制面下发路径 P3, 控制面下发路径 P5]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：采集 Deployment、ReplicaSet 与 DaemonSet 的 status/conditions/labels，并观察 DaemonSet rollout 完成
+    what: Deployment status 含 Progressing、Available、MinimumReplicasAvailable；strategy 含 maxSurge/maxUnavailable；ReplicaSet 标签含 pod-template-hash；DaemonSet 在三节点各一个 Running Pod。StatefulSet 的 OrderedReady/Parallel/OnDelete/partition 未观测
+    covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R9, 逐环节排查 L2, 逐环节排查 L3]
+
 source: Kubernetes 官方文档（Deployment 滚动更新、StatefulSet API 参考）；DaemonSet 与部分状况原因来自二手资料
 ---
 # 工作负载控制器排查参考
@@ -241,6 +245,7 @@ flowchart LR
 
 ## 边界与置信度说明
 - **来源**：Kubernetes 官方 Deployment 滚动更新任务页与 StatefulSet API 参考；DaemonSet 的调度与自动容忍、ProgressDeadlineExceeded 等原因名、pod-template-hash 来自二手资料，官方 Deployment 与 DaemonSet 概念页本次没取到。
+- **运行时取证**：kind 多节点集群下观测到 Deployment 状况、滚动更新 strategy、ReplicaSet 模板哈希，以及 DaemonSet 每节点一个 Pod。
 - **〔待复核〕项**：只改副本数不触发更新的具体判定；两个滚动参数不能同时为 0；状况的原因名；DaemonSet 的调度与滚动参数；minReadySeconds 的语义。
 - **版本差异**：StatefulSet 的 maxUnavailable 与起始序号相关字段是较新的特性；DaemonSet 的 maxSurge 自 v1.22 起可用。
 - **未覆盖**：Job 与 CronJob；ReplicaSet 与 ReplicationController 的细节；Deployment 的 Recreate 策略；水平 Pod 自动扩缩容；StatefulSet 的起始序号与 maxUnavailable 的完整行为；DaemonSet 的更新细节；Pod 干扰预算与滚动更新的关系。

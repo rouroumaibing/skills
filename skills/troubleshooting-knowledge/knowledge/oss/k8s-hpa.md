@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方 HPA 文档的 v1.30、v1.34、v1.36 与最新版",
 aliases: [HPA, 水平扩缩容, 自动扩缩容, HorizontalPodAutoscaler, 弹性伸缩, 扩容, 缩容, 稳定窗口, behavior, 自定义指标, 外部指标, 副本数]
 related: [oss/monitoring-pipeline.md, oss/metrics-workload.md, oss/k8s-workload.md, oss/k8s-scheduling.md, oss/k8s-resources.md, oss/k8s-pod.md, oss/k8s-pdb.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Horizontal Pod Autoscaling」（kubernetes.io 的 v1.30、v1.34、v1.36 版本与最新版，含任务页）
     what: HorizontalPodAutoscaler 自动更新工作负载资源（如 Deployment 或 StatefulSet）以匹配需求，不适用于无法扩缩的对象，如 DaemonSet；它由一个 API 资源加运行在控制面里的控制器实现，控制循环是间歇运行而非连续的，间隔由 kube-controller-manager 的 --horizontal-pod-autoscaler-sync-period 设定，默认 15 秒，每个周期控制器查询每个 HPA 里指定的指标；常见做法是从聚合 API（metrics.k8s.io、custom.metrics.k8s.io 或 external.metrics.k8s.io）获取指标，metrics.k8s.io 通常由名为 Metrics Server 的附加组件提供，需单独部署；如果 Pod 里有容器没有设置相应的资源请求，该 Pod 的 CPU 利用率就无法定义，自动扩缩器不会对这个指标采取任何动作；基本算法是期望副本数等于当前副本数乘以当前指标值与期望指标值之比再向上取整；当该比值足够接近 1.0（在可全局配置的容忍度内，默认 0.1）时，控制面跳过扩缩；指定平均值或平均利用率时，当前指标值取自该 HPA 目标下所有 Pod 的平均；在检查容忍度并确定最终值之前，控制面还会考虑是否缺少指标以及有多少 Pod 处于就绪状态；刚启动的 Pod 的 CPU 数据受两个选项影响：--horizontal-pod-autoscaler-initial-readiness-delay 默认 30 秒，--horizontal-pod-autoscaler-cpu-initialization-period 默认 5 分钟，后者是 Pod 启动后忽略其 CPU 用量的时间窗口；autoscaling/v2 是当前稳定版本，支持按多个指标与自定义指标扩缩
@@ -17,6 +17,10 @@ evidence:
   - run: 二手资料：Jorijn 的 HPA 指南、vidhyadharanss 的 Kubernetes 笔记、cloudingenium 的 HPA 配置指南（均非官方文档，待对照官方 behavior 与状况说明）
     what: behavior 字段（autoscaling/v2）可分别为 scaleUp 与 scaleDown 设置 stabilizationWindowSeconds 与 policies，政策类型有 Percent 与 Pods 并带 periodSeconds，selectPolicy 取 Max、Min 或 Disabled，Disabled 可完全禁止该方向的扩缩；稳定窗口是回看多久以挑选最保守的建议，缩容的默认窗口为 300 秒，扩容的默认窗口为 0 即立即生效；HPA 无法扩缩时通常是指标聚合问题，describe 输出里的状况 AbleToScale 与 ScalingActive 可用来判断；HPA 与 VPA 同时作用于同一指标时会互相影响，VPA 增大请求使利用率降低，HPA 又缩减副本；metrics-server 约每 15 秒采集一次，HPA 约每 15 秒评估一次，所以指标有延迟；自定义指标常经指标适配器如 prometheus-adapter 提供，其 APIService 的 Available 为 False 时要看适配器日志
     covers: [资源匹配关系 R6, 资源匹配关系 R7, 资源匹配关系 R8, 资源匹配关系 R9, 控制面下发路径 P4, 控制面下发路径 P5, 逐环节排查 L4, 逐环节排查 L5, 逐环节排查 L6]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：安装 metrics-server v0.7.2，创建 CPU request 10m、limit 200m 的 Deployment 与 target 20%、min 1 max 3 的 autoscaling/v2 HPA，持续燃烧 CPU，采集 HPA conditions/events 与 metrics API
+    what: 指标就绪前 conditions 出现 FailedGetResourceMetric 且 TARGETS 为 unknown；metrics API 恢复后 HPA TARGETS 达 cpu 2000%/20%，conditions 含 AbleToScale/ScalingActive/ScalingLimited，replicas 从 1 扩到 3。custom.metrics.k8s.io、external.metrics.k8s.io 与 stabilizationWindowSeconds 未观测
+    covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R6, 逐环节排查 L1, 逐环节排查 L3, 逐环节排查 L5]
+
 source: Kubernetes 官方 HPA 文档；behavior 的默认窗口、状况与 VPA 冲突来自二手资料
 ---
 # HPA排查参考
@@ -234,7 +238,7 @@ flowchart LR
 | minReplicas 与 maxReplicas | 副本上下限〔待复核〕 | 到达上限后不再扩容 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方 HPA 文档给出控制循环、公式、容忍度、聚合 API、请求缺失的影响、就绪与初始化窗口；behavior 的默认窗口、策略类型、状况的含义、VPA 冲突来自二手资料。没有做过运行时取证。
+- **来源**：Kubernetes 官方 HPA 文档给出控制循环、公式、容忍度、聚合 API、请求缺失的影响、就绪与初始化窗口；behavior 的默认窗口、策略类型、状况的含义、VPA 冲突来自二手资料。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：behavior 的默认值与 selectPolicy 取值；HPA 状况与事件名的精确含义；上下限被命中时的表现；HPA 与 VPA、手写副本的冲突；指标采集与评估的叠加延迟。
 - **版本差异**：autoscaling/v2 为当前稳定版本；behavior 等字段在不同版本的行为与默认值以所用版本文档为准。
 - **未覆盖**：自定义与外部指标的适配器配置；容器级别的资源指标；VPA 的行为；Cluster Autoscaler 与 HPA 的配合；按事件驱动的扩缩容（如 KEDA）；指标的聚合方式与 Pod 选择细节。

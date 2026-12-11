@@ -9,7 +9,7 @@ versions: ["Kubernetes 官方 Disruptions 概念页的 v1.32 版本", "policy/v1
 aliases: [PDB, 干扰预算, PodDisruptionBudget, 节点排空, drain, 驱逐, Eviction API, 自愿干扰, 非自愿干扰, 滚动升级, 节点维护, 缩容节点]
 related: [oss/k8s-workload.md, oss/k8s-node.md, oss/k8s-scheduling.md, oss/k8s-pod.md, oss/k8s-resources.md, oss/metrics-workload.md, oss/k8s-hpa.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 官方文档「Disruptions」概念页（kubernetes.io 的 v1.32 版本）
     what: PodDisruptionBudget 自 v1.21 起稳定，应用所有者可以为每个应用创建一个，用来在频繁的自愿干扰下仍运行高可用的应用；并非所有自愿干扰都受 PDB 约束，例如删除 Deployment 或直接删除 Pod 会绕过 PDB；PDB 无法阻止非自愿干扰，但非自愿干扰会计入预算；预算允许时，驱逐 API 会允许一次自愿干扰一个而不是两个 Pod；在基础的 Kubernetes 集群上没有自动的自愿干扰，只有用户触发的，但集群管理员或托管方可能运行额外的服务带来自愿干扰；在 Pod 规约里使用 PriorityClass 之类的配置也可能造成自愿与非自愿的干扰
@@ -17,6 +17,10 @@ evidence:
   - run: 二手资料：Jorijn、Luca Berton、OneUptime、ResumeLens、support.tools 与 kubernetes-docs.pages.dev 的 PDB 文章（均非官方文档，其中一篇称对照过 kubernetes.io 并在 kind 集群上实测，待对照官方 PDB 页）
     what: 驱逐请求会经驱逐 API 由 PDB 检查，若驱逐会违反预算则返回 HTTP 429，kubectl drain 先把节点标为不可调度，再对每个 Pod 提交驱逐，被拒绝时按间隔重试直到成功或超时，并显示阻塞的 Pod；minAvailable 与 maxUnavailable 互斥，可写整数或百分比；PDB 状态字段包括 currentHealthy、desiredHealthy、disruptionsAllowed 与 expectedPods；只经驱逐 API 的操作受约束，包括 kubectl drain、Cluster Autoscaler 缩容、VPA 驱逐与云厂商节点升级，绕过它的操作不受约束，如直接删除 Pod；unhealthyPodEvictionPolicy 在 1.26 或 1.27 引入、较新版本稳定，取值 IfHealthyBudget（默认）与 AlwaysAllow，AlwaysAllow 允许在预算耗尽时也驱逐不健康的 Pod，适合避免反复崩溃的 Pod 让排空永远完不成；处于 Pending、Succeeded 或 Failed 的 Pod 总是可以被驱逐；预算过严（如 minAvailable 等于副本数）会让排空与其他驱逐操作一直阻塞；可用 kube_poddisruptionbudget_status_pod_disruptions_allowed 为 0 来告警；百分比取整与副本数变化会影响允许的干扰数，绝对值则不随副本数变化
     covers: [资源匹配关系 R3, 资源匹配关系 R5, 资源匹配关系 R7, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 控制面下发路径 P5, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L5, 逐环节排查 L6]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：2 副本 Deployment + PDB minAvailable=2，对承载其中一个 Pod 的 worker 执行 kubectl drain
+    what: drain 反复报 Cannot evict pod as it would violate the pod's disruption budget，并在超时后失败；PDB status 出现 disruptionsAllowed。HTTP 429/TooManyRequests 未直接观测，drain 输出显示拒绝与重试；unhealthyPodEvictionPolicy 未观测
+    covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R6, 资源匹配关系 R7, 逐环节排查 L3, 逐环节排查 L4]
+
 source: Kubernetes 官方 Disruptions 概念页；驱逐接口行为、状态字段与不健康 Pod 策略来自二手资料
 ---
 # PDB排查参考
@@ -227,7 +231,7 @@ flowchart LR
 | selector | 标签选择器 | 写错则 PDB 选不到 Pod |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方 Disruptions 概念页（v1.32）给出 PDB 的稳定版本、自愿与非自愿干扰的区别、绕过 PDB 的操作、预算一次放行一个；驱逐 API 返回 429、重试行为、状态字段、不健康 Pod 策略及其取值来自二手资料，官方 PDB 任务页本次没取到。没有做过运行时取证。
+- **来源**：Kubernetes 官方 Disruptions 概念页（v1.32）给出 PDB 的稳定版本、自愿与非自愿干扰的区别、绕过 PDB 的操作、预算一次放行一个；驱逐 API 返回 429、重试行为、状态字段、不健康 Pod 策略及其取值来自二手资料，官方 PDB 任务页本次没取到。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：干扰预算控制器所在位置；状态字段的精确含义；不健康 Pod 策略的引入与稳定版本及 Pending、Succeeded、Failed 总可驱逐的说法；预算与副本数的交互；PriorityClass 抢占与 PDB 的关系；指标名。
 - **版本差异**：unhealthyPodEvictionPolicy 较早版本没有；二手资料对其引入与稳定版本的说法不一，以所用版本文档为准。
 - **未覆盖**：Cluster Autoscaler 与 PDB 的详细交互；各云厂商节点升级对 PDB 的处理；PDB 与 StatefulSet 的法定人数应用；PDB 的容量规划；驱逐的优雅终止期与 preStop 的影响。

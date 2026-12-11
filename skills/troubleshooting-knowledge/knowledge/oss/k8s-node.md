@@ -9,7 +9,7 @@ versions: ["Kubernetes v1.29 至最新版文档", "各项超时与速率的默�
 aliases: [节点, Node, 节点状态, 节点心跳, node lease, 节点控制器, 节点驱逐, cordon, 不可调度, 节点健康]
 related: [oss/k8s-pod.md, oss/k8s-network.md]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「Nodes」（kubernetes.io 的最新版、v1.29、v1.33 印尼语版、v1.35、v1.36）
     what: kubelet 以与 Node 的 metadata.name 匹配的方式注册，同名不能并存，不健康的节点对象被保留并持续检查直至恢复；心跳有两种形式，即更新 Node 的 .status 与 kube-node-lease 命名空间里每个节点一个的 Lease，Lease 更轻量；kubelet 上报状态的频率由 node-status-update-frequency 控制；节点控制器负责按 node-monitor-period（默认 5 秒）检查节点、节点失联时把 Ready 置为 Unknown、与云厂商的节点列表保持同步、驱逐带有 NoExecute 污点且不容忍的 Pod，从标记 Unknown 到提交首次驱逐默认等待 5 分钟；控制面会创建与节点状况对应的污点，调度器据此排除节点；cordon 使节点不可调度，DaemonSet 的 Pod 容忍不可调度；驱逐速率受 node-eviction-rate（默认 0.1）限制，区域内不健康比例达 unhealthy-zone-threshold（默认 0.55）时降速，小集群（不超过 large-cluster-size-threshold，默认 50）停止驱逐，否则降为 secondary-node-eviction-rate（默认 0.01），整个集群全部不健康时视为控制面连通性问题而不驱逐；NetworkUnavailable 为真表示节点网络未正确配置
@@ -17,6 +17,10 @@ evidence:
   - run: Kubernetes 文档「Node Status」参考页（kubernetes.io 的节点状态参考，经文档预览站点与对应提交记录取得）
     what: Ready 为 Unknown 表示节点控制器在 node-monitor-grace-period 内没有收到该节点的消息，该默认值在较新的文档中为 50 秒，早期文档与旧版 kube-controller-manager 参数参考写作 40 秒；Ready 为 Unknown 或 False 超过 NodeMonitorGracePeriod 后，Unknown 对应添加 node.kubernetes.io/unreachable 污点，False 对应添加 node.kubernetes.io/not-ready 污点；kubelet 创建并默认每 10 秒更新自己的 Lease，Lease 是主要的存活信号；Node 的 .status 在无变化时默认每 5 分钟更新一次，远长于失联超时；node-monitor-period 控制检查频率，node-monitor-grace-period 控制控制器等多久不采取行动，二者影响控制面对节点故障与短暂网络抖动的反应速度
     covers: [资源匹配关系 R2, 资源匹配关系 R3, 控制面下发路径 P2, 控制面下发路径 P3, 逐环节排查 L2, 逐环节排查 L3]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：采集 kube-node-lease 的 Lease；cordon worker2 后创建只能落在该节点的 Pod；停止 worker2 的 kubelet 后采集 Node 条件与污点，再恢复 kubelet
+    what: 每个节点有对应 Lease 对象；cordon 给节点加 node.kubernetes.io/unschedulable:NoSchedule，调度事件出现 node(s) were unschedulable，目标 Pod Pending；停 kubelet 后 Ready=Unknown 并加 node.kubernetes.io/unreachable 的 NoSchedule 与 NoExecute 污点，恢复后 Ready=True。压力类状况与 node.kubernetes.io/not-ready 未观测
+    covers: [资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R5, 控制面下发路径 P2, 逐环节排查 L2, 逐环节排查 L4, 状态、事件与日志语义 Lease]
+
 source: Kubernetes 官方文档（Nodes、Node Status）
 ---
 # 节点排查参考
@@ -224,7 +228,7 @@ flowchart LR
 | register-node | kubelet 参数 | 设为 false 时需要自己创建 Node 对象 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方「Nodes」文档，没有做过运行时取证。
+- **来源**：Kubernetes 官方「Nodes」文档，已有运行时取证，见 frontmatter evidence。
 - **版本差异**：失联容忍时长默认值在较新的官方文档中为 50 秒，早期文档写 40 秒，旧版 kube-controller-manager 参数参考也是 40 秒，以集群实际参数为准；驱逐机制在新旧版本里也从基于超时参数演变为基于污点与容忍。
 - **〔待复核〕项**：各类压力状况（MemoryPressure、DiskPressure、PIDPressure）的触发条件；恢复后污点被控制面清除的细节。
 - **未覆盖**：kubelet 的资源压力驱逐阈值；节点优雅关机；节点上组件（运行时、网络插件）的故障；节点证书与引导；节点资源容量与可分配量。

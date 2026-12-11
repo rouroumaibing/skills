@@ -9,7 +9,7 @@ versions: ["链路版本无关（Kubernetes v1.26+ 端点条件稳定）", "上�
 envs: [集群内客户端, 集群外客户端]
 aliases: [Service, svc, 服务, EndpointSlice, Endpoints, ClusterIP, NodePort, LoadBalancer, headless, 无头服务, 选择器]
 status: active
-confidence: doc-sourced
+confidence: observed-once
 evidence:
   - run: Kubernetes 文档「EndpointSlices」（kubernetes.io v1.32 至 v1.34）
     what: ready、serving、terminating 三条件定义与关系；代理通常忽略 terminating 端点，全部端点都在终止时可继续路由到同时 serving 且 terminating 的端点；publishNotReadyAddresses 为 true 时 ready 恒 true；EndpointSlice 经 service-name 标签与属主引用归属 Service
@@ -17,6 +17,10 @@ evidence:
   - run: Kubernetes API 参考 Service 字段说明（经 OpenShift REST API 文档与客户端库文档转载取得）
     what: selector 为空表示端点由外部进程管理；targetPort 字符串按具名端口在目标 Pod 容器端口查找，未指定取 port；clusterIP 为 None 即 headless；internalTrafficPolicy 为 Local 时无本机端点则丢弃；externalTrafficPolicy 为 Local 保留客户端源 IP
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R5, 资源匹配关系 R6, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3]
+  - run: kind 多节点集群（kind v0.33.0，server v1.37.0，1 control-plane + 2 worker）运行时观测：3 副本 httpd Pod + ClusterIP Service，采集 EndpointSlice、集群内 nslookup 与经 Service port-forward 的 HTTP 请求
+    what: EndpointSlice 的 endpoints 含 ready/serving/terminating 条件字段，3 个端点分布在 control-plane 与 worker2 两个节点；集群内 nslookup 将测试 Service 名解析到其 ClusterIP；经 Service 转发的 HTTP 请求返回 ok。headless 与流量策略字段未观测
+    covers: [资源匹配关系 R1, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 控制面下发路径 P2, 逐环节排查 L1, 逐环节排查 L2]
+
 source: Kubernetes 官方文档（EndpointSlices、Service API 字段说明）
 related: [oss/kube-proxy.md, oss/k8s-dns.md, oss/k8s-pod.md, oss/k8s-network.md]
 ---
@@ -184,6 +188,7 @@ flowchart LR
 
 ## 边界与置信度说明
 - **来源**：EndpointSlice 部分取自 kubernetes.io 官方概念页；Service 字段语义取自 API 字段说明，但经 OpenShift 与客户端库文档转载取得，升级版本时需回官方复核。
+- **运行时取证**：kind 多节点集群下观测到 EndpointSlice 跨节点分布、Service DNS 解析与 HTTP 连通。
 - **〔待复核〕项**：ClusterIP 由 apiserver 分配；EndpointSlice 控制器运行在 kube-controller-manager 内；Cluster 策略下源 IP 被改写；Local 策略下无本机端点节点不提供服务。
 - **未覆盖**：每 EndpointSlice 端点数量上限与分片规则；拓扑感知路由；ExternalName；双栈 ipFamilies；多集群 Service。
 - **版本差异**：v1.32 文档强调 terminating 端点 ready 恒 false，较新文档描述为「serving 且非 terminating」简写，结论一致。

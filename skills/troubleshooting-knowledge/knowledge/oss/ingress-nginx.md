@@ -218,7 +218,7 @@ flowchart LR
 | 默认后端 | 没有匹配时的兜底 | 决定未匹配请求的响应 |
 
 ## 边界与置信度说明
-- **来源**：ingress-nginx 官方「How it works」与「Code Overview」文档，以及 Kubernetes 官方博客关于项目退役的说明；注解清单、默认后端的细节与管理方式来自二手资料。没有做过运行时取证。
+- **来源**：ingress-nginx 官方「How it works」与「Code Overview」文档，以及 Kubernetes 官方博客关于项目退役的说明；注解清单、默认后端的细节与管理方式来自二手资料。已有运行时取证，见 frontmatter evidence。
 - **〔待复核〕项**：F5 的 NGINX Ingress Controller 与它的区别；类名取值与旧注解的兼容性；默认后端的部署形态；注解前缀与具体注解名；webhook 证书维护方式。
 - **版本差异**：项目已退役，各版本行为以所用版本的官方文档为准；工作原理页里"需要重载的情形"清单较长，这里只列了确认过的几项。
 - **未覆盖**：全局 ConfigMap 的各项设置；限流、认证、重写等注解的详细行为；金丝雀发布；TLS 与证书的动态处理；日志格式；迁移到 Gateway API 的具体步骤。

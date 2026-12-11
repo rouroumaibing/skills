@@ -196,7 +196,7 @@ flowchart LR
 | 版本差异 | 旧版本文档提到 minSyncPeriod 被覆盖的情形 | 升级后若沿用旧的覆盖值，应考虑回到默认值或比升级前更小的值 |
 
 ## 边界与置信度说明
-- **来源**：Kubernetes 官方「Virtual IPs and Service Proxies」文档的多个版本，没有做过运行时取证。
+- **来源**：Kubernetes 官方「Virtual IPs and Service Proxies」文档的多个版本，已有运行时取证，见 frontmatter evidence。
 - **指标名核实**：规则同步耗时的指标全名是 kubeproxy_sync_proxy_rules_duration_seconds（带 kubeproxy_ 前缀），此外还有 kubeproxy_network_programming_duration_seconds；名字取自微软 Azure Monitor 的默认采集清单，属二手来源，各指标的含义见 控制面与节点组件指标排查参考〔待复核〕。
 - **版本差异**：iptables 模式自 v1.28 起按变更增量更新；ipvs 自 v1.35 起标记为 deprecated；文档对 minSyncPeriod、syncPeriod 默认值的描述以所用版本的文档为准，升级前先核对。
 - **未覆盖**：各模式下具体生成的链与规则结构；nftables 模式的内部细节；节点端口监听地址范围、localhost NodePort 的处理；conntrack 相关调优；Windows kernelspace 模式；无端点时各模式的具体丢弃或拒绝行为。
