@@ -24,7 +24,7 @@ error（阻断）
   避免 PyYAML 报错淹没真正原因
 - 高置信度密钥特征 error：AKIA… / 私钥块 / Bearer≥20 / password|passwd|pwd= /
   sk-… / GitHub gh*_ / Slack xox* / JWT / Authorization: Basic / 连接串内嵌口令
-- oss 条目 superseded_by 或 related 指向 personal/ → error；related 自指 → error
+- related 自指 → error
 - 作废链循环引用 → error
 - frontmatter 不可解析且文件仍含 {{ 标记 → 报「模板未填完」（而非 frontmatter 缺失）
 - 条目含具体时间（公历日期 YYYY-MM-DD / YYYY/MM/DD、中文 YYYY年M月、日志时间戳）→ error；
@@ -528,23 +528,17 @@ def build_entries(pairs: list[tuple[str, str]]):
             sb_rel = str(sb).replace("\\", "/").lstrip("./")
             if status != "deprecated":
                 warnings.append(f"{rel}: superseded_by 只在 status=deprecated 时有意义")
-            if scope == "oss" and sb_rel.startswith("personal/"):
-                errors.append(f"{rel}: oss 条目的 superseded_by 指向 personal/ 条目"
-                              f"（{sb_rel}）——私有信息不出库")
             superseded_graph[rel] = sb_rel
         elif status == "deprecated":
             warnings.append(f"{rel}: deprecated 条目缺 superseded_by（应指向替代条目）")
 
-        # related 关联条目：oss 禁指 personal/、禁自指；存在性在全文扫描后统一校验
+        # related 关联条目：禁自指；存在性在全文扫描后统一校验
         related_paths: list[str] = []
         rv = fm.get("related")
         if rv is not None:
             if isinstance(rv, list) and all(isinstance(x, str) for x in rv):
                 related_paths = [str(x).replace("\\", "/").lstrip("./") for x in rv]
                 for rp in related_paths:
-                    if scope == "oss" and rp.startswith("personal/"):
-                        errors.append(f"{rel}: oss 条目的 related 指向 personal/ 条目"
-                                      f"（{rp}）——私有信息不出库")
                     if rp == rel:
                         errors.append(f"{rel}: related 指向自身（{rp}）")
                 related_graph[rel] = related_paths

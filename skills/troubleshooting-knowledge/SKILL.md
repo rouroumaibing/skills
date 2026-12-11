@@ -1,6 +1,6 @@
 ---
 name: troubleshooting-knowledge
-description: "触发词：提取知识、沉淀知识、写知识库、知识库整理、检索知识库、建知识条目、把这次排查结论存下来、知识库里有没有关于 X 的记录。知识提取与维护：把排查结论/文档事实抽成脱敏条目沉淀进 knowledge/（oss 可分发 / personal 不出库），可检索、更新、作废；想沉淀或检索知识就用，不用于排查过程本身。"
+description: "触发词：提取知识、沉淀知识、写知识库、知识库整理、检索知识库、建知识条目、把这次排查结论存下来、知识库里有没有关于 X 的记录。知识提取与维护：把排查结论/文档事实抽成脱敏条目沉淀进 knowledge/（oss / personal 两层），可检索、更新、作废；想沉淀或检索知识就用，不用于排查过程本身。"
 metadata:
   agent_created: true
   version: "21"
@@ -38,7 +38,7 @@ Python **3.8+**（脚本含 `from __future__ import annotations`）+ PyYAML（`p
 
 ## 分层与 scope
 
-- `knowledge/oss/` 开源通用，可随 skill 分发；`knowledge/personal/` 个人项目，**不出库**，分发前剔除。scope 必须与所在目录一致，由 validate 机械校验；oss 条目的 `superseded_by` / `related` 禁止指向 personal/。
+- `knowledge/oss/` 开源通用；`knowledge/personal/` 个人项目私有。两层都随 skill 一起分发，scope 必须与所在目录一致，由 validate 机械校验。
 - 库为空（`knowledge/` 下无 .md）是正常的初始状态，直接走新建流程，不用报错也不用先造条目。
 - 草稿写 `/tmp/kb-draft/`，**绝不放 `knowledge/` 下**：落盘前的半成品会被全库递归扫描到，把坏条目混进正式库。
 
@@ -71,10 +71,6 @@ Python **3.8+**（脚本含 `from __future__ import annotations`）+ PyYAML（`p
 ## 检索
 
 `python3 scripts/search.py <关键词…> [--scope oss|personal] [--top N]`：输出打分命中的条目路径 + `hit=`（命中来源：fm / body / fm+body / 2gram）+ scope/confidence/status，只列 active（`--include-inactive` 放开）；长度≤3 的纯 ASCII 词按词边界匹配（避免 `gat` 误中 `gateway`），其余子串匹配，中文自然语句整词未命中时按 2-gram 回退。**无命中额外输出 `hint=` 提示换别名/换种说法重试**，别一次没命中就当库里没有。条目较长时用 `python3 scripts/read_entry.py <条目> --sections <节名…>` 按节切片，或用 `--hop L6[,L7]` 按环节号切片（预算友好）。消费方（河道）直接调用 `scripts/search.py`（或 import 其 `score_entry`），打分规则只在 `search.py` 维护一份；取水路由与读取路径见 `references/consumer-contract.md`。
-
-## 分发
-
-- **剔除 personal**：`python3 scripts/export_oss.py` 复制 skill 时剔除 `knowledge/personal/`，在导出物上跑 validate 并扫描 frontmatter 的 `personal/` 悬空引用，exit 0 才算可分发。默认导出到**系统临时目录**（不污染源目录），可用 `--src <skill 目录> --out <导出目录>` 指定。
 
 ## 作废与冲突回流
 

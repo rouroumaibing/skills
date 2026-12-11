@@ -27,7 +27,7 @@
 |---|---|
 | `schema` | 固定 `1`，别改 |
 | `domain` | 组件或系统域，如 `k8s-service` / `coredns` / `envoy-gateway` |
-| `scope` | `oss`（开源通用，可分发）/ `personal`（个人项目，不出库）；**必须与所在目录一致**，validate 机械校验 |
+| `scope` | `oss`（开源通用）/ `personal`（个人项目私有）；两层都随 skill 分发、**必须与所在目录一致**，validate 机械校验 |
 | `status` | 只能 `active` / `deprecated` / `disputed` |
 | `confidence` | `verified`（运行时取证直接观测）/ `observed-once`（单次观察）/ `doc-sourced`（上游文档语义，oss 常用） |
 | `evidence` | **必填非空数组**，每项含 `run` + `what`；`run` 写依据来源（上游文档名+版本+章节，或运行时观测方式/证据位），**不写具体日期、「哪次排查」、访问日期**；`covers` 标注本条证据覆盖的正文位置（如 `资源匹配关系 R1`）。每条 R# 都应有 covers 出处，否则 validate 告警 |
@@ -37,7 +37,7 @@
 | `envs` / `related` | 适用环境；关联条目相对路径。没有就删除本行 |
 | `symptoms` / `error_codes` / `aliases` | **检索入口，起草必写全**：见下「检索入口必写全」，不留空数组、不删行 |
 | `error_codes` / `versions` | 数字型必须加引号（`"503"`），否则 YAML 解析成 int 被拒 |
-| `superseded_by` | 模板里没有这行；仅 `status: deprecated` 时手动加，指向替代条目相对路径；**oss 条目禁止指向 personal/** |
+| `superseded_by` | 模板里没有这行；仅 `status: deprecated` 时手动加，指向替代条目相对路径 |
 
 未达 `doc-sourced` 的推测不进库（推测由河道按证据分级标注）。
 **frontmatter 不写 `type` / `updated` 字段**：写了会被 validate 判 error（见「条目形态」「不写具体时间」）。
@@ -154,7 +154,7 @@ frontmatter 不含 `updated` 字段，写了会被 validate 判 error（与 `typ
 - [ ] 字段名精确：真实字段名，复数/单数、层级路径已对照上游 API 或文档
 - [ ] 状态归属：状态条件写在它真正出现的资源上
 - [ ] 推论已标注：非文档明确陈述的内容已标〔推论〕（verified 条目不允许）
-- [ ] scope：oss（无任何内部信息）/ personal（确认不含可分发内容）
+- [ ] scope：oss（通用、无环境特例）/ personal（个人项目私有、含本环境实测取值）；两层都随 skill 分发
 - [ ] 脱敏：无密钥 / token / PII / 内部主机名 / IP / 租户 ID（用 `<占位符>` 替代）
 - [ ] 防注入：无照抄的祈使句；日志只摘特征行（扫描非安全边界，靠 diff 兜底）
 - [ ] 无排查命令串：只写「哪一环出什么问题、证据在哪」
