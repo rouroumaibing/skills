@@ -16,7 +16,6 @@ evidence:
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R6, 资源匹配关系 R7, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L4]
 source: Envoy Gateway 官方设计文档（System Design）
 ---
-
 # envoygateway排查参考
 
 ## 是什么
@@ -30,6 +29,15 @@ source: Envoy Gateway 官方设计文档（System Design）
   - IR —— 内部中间表示，分为基础设施用的 Infra IR 与配置用的 xDS IR
   - EnvoyProxy —— 用来改写数据面基础设施默认参数的自定义资源
   - 静态配置 —— 启动时加载的配置文件，与动态的 Gateway API 对象相对
+
+## 软件原理（为什么这样设计）
+- Gateway API 对象和真正处理流量的 Envoy 之间隔着一层翻译与下发。路由写了不生效，要判断是没被 Envoy Gateway 认领、基础设施没起来、翻译结果不对，还是没推到 Envoy
+- 控制面是一个 Kubernetes 控制器，数据面是它按 Gateway 创建的受管 Envoy。设计文档最初写于早期版本，Provider、支持的 Route 类型等随版本扩展，使用时以所用版本的官方说明为准
+- 两者相同，Envoy Gateway 才管理引用该 GatewayClass 的 Gateway；多个 GatewayClass 用同一控制器名时按 Gateway API 的指南解决冲突
+- 引用的 EnvoyProxy 改写数据面基础设施的默认参数，如把暴露方式从 LoadBalancer 改为 ClusterIP 或 NodePort；不写则用默认参数
+- 每个 Gateway 触发 Envoy Gateway 创建受管的 Envoy 代理基础设施，如 Deployment 与 Service
+- 一个 Gateway 监听器对应一个 Envoy 监听器；按端口分组，兼容的一组合并成一个 Envoy 监听器
+- 一个 HTTPRoute 对应一个 Envoy 路由，匹配、过滤并转到后端
 
 ## 组件与架构
 
@@ -97,50 +105,68 @@ flowchart LR
 - 每个 Gateway 有对应的受管 Envoy Pod 与 Service，Pod 就绪。
 - 路由变更后很快在 Envoy 配置中体现。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：集群里选用了 Envoy Gateway 作为 GatewayClass 控制器的 Gateway 与 Route。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「Gateway 创建后没有数据面 Pod、数据面 Service 类型不符预期、Route 配置不生效、多个监听器被合并后行为异常、后端引用不是 Service 被拒绝」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 监听资源**
   - 正常：Envoy Gateway 看得到 Gateway API 资源的变化。
   - 异常：GatewayClass 的控制器名不匹配，Gateway 不被认领。
   - 区分点：新建 Gateway 后什么基础设施都没出现，先查 controllerName（R1）。
-  - 证据落点：GatewayClass 的 controllerName；Envoy Gateway 的静态配置。
+  - 查看命令/日志：GatewayClass 的 controllerName；Envoy Gateway 的静态配置。
+  - 结论判据：出现「GatewayClass 的控制器名不匹配，Gateway 不被认领」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 翻译**
   - 正常：资源被翻译成 IR。
   - 异常：资源写法不被支持或字段有误，翻译失败。
   - 区分点：后端引用不是 Service 属于不被支持的写法（R6），应在 Route 的状况里体现，见 GatewayAPI排查参考。
-  - 证据落点：Envoy Gateway 日志；Route 与 Gateway 的状况。
+  - 查看命令/日志：Envoy Gateway 日志；Route 与 Gateway 的状况。
+  - 结论判据：出现「资源写法不被支持或字段有误，翻译失败」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 创建基础设施**
   - 正常：受管的 Deployment 与 Service 出现。
   - 异常：基础设施没出现，或参数与预期不符。
   - 区分点：基础设施缺失看 Infra Manager 与 EnvoyProxy 的引用；Service 类型不对看 parametersRef（R2）。
-  - 证据落点：受管 Deployment 与 Service；EnvoyProxy 的内容。
+  - 查看命令/日志：受管 Deployment 与 Service；EnvoyProxy 的内容。
+  - 结论判据：出现「基础设施没出现，或参数与预期不符」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 下发 xDS**
   - 正常：Envoy 收到并应用配置。
   - 异常：基础设施在，Envoy 没拿到配置或配置不对。
   - 区分点：用 Envoy 自己的配置转储和访问日志判断，见 envoy排查参考。
-  - 证据落点：Envoy 的配置转储；Envoy 与 xDS Server 的连接状态。
+  - 查看命令/日志：Envoy 的配置转储；Envoy 与 xDS Server 的连接状态。
+  - 结论判据：出现「基础设施在，Envoy 没拿到配置或配置不对」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 基础设施就绪**
   - 正常：Pod 就绪、Service 有地址。
   - 异常：Pod 起不来；LoadBalancer 地址一直没分配。
   - 区分点：Pod 问题回到 Pod排查参考；地址问题要看所在环境对 LoadBalancer 的支持，必要时经 EnvoyProxy 改暴露方式。
-  - 证据落点：受管 Pod 状态；Service 的外部地址。
+  - 查看命令/日志：受管 Pod 状态；Service 的外部地址。
+  - 结论判据：出现「Pod 起不来；LoadBalancer 地址一直没分配」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 获取配置**
   - 正常：Envoy 持续从 xDS Server 获取配置。
   - 异常：Envoy 起来了但没有监听器与路由。
   - 区分点：整套配置都缺，指向与 xDS Server 的连接，而不是某条 Route。
-  - 证据落点：Envoy 的 bootstrap 与连接日志。
+  - 查看命令/日志：Envoy 的 bootstrap 与连接日志。
+  - 结论判据：出现「Envoy 起来了但没有监听器与路由」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 流量入口**
   - 正常：外部流量到达 Envoy。
   - 异常：外部访问不到数据面。
   - 区分点：看数据面 Service 的类型与暴露方式是否符合预期（R2）。
-  - 证据落点：数据面 Service 的类型与地址。
+  - 查看命令/日志：数据面 Service 的类型与地址。
+  - 结论判据：出现「外部访问不到数据面」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 转发到后端**
   - 正常：请求命中路由并到达后端。
   - 异常：404、503 等。
   - 区分点：响应标志与响应码的含义按 envoy排查参考判断；Route 是否被接受按 GatewayAPI排查参考判断。
-  - 证据落点：Envoy 访问日志；Route 的状况；后端 Service 的端点。
-
+  - 查看命令/日志：Envoy 访问日志；Route 的状况；后端 Service 的端点。
+  - 结论判据：出现「404、503 等」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | 创建 Gateway 后什么都没出现 | P1 | GatewayClass 的控制器名与 Envoy Gateway 配置不一致（R1） | controllerName 的取值 | oss/k8s-gateway-api.md |
 | 数据面 Service 类型不对 | P3 | parametersRef 指向的 EnvoyProxy 缺失或写错（R2） | GatewayClass 的 parametersRef；EnvoyProxy 内容 | |
@@ -159,6 +185,10 @@ flowchart LR
 | 配置项 | parametersRef | 指向 EnvoyProxy，改写数据面基础设施参数 | P3 |
 | 内部表示 | Infra IR 与 xDS IR | 分别供基础设施管理与 xDS 翻译使用 | P2 |
 | 状况 | Gateway 与 Route 的 Accepted、Programmed、ResolvedRefs 等 | 由 Envoy Gateway 按 Gateway API 的约定回写，语义见 GatewayAPI排查参考〔待复核〕 | P2 P4 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

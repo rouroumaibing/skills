@@ -19,7 +19,6 @@ evidence:
     covers: [资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R7, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P4, 控制面下发路径 P5, 逐环节排查 L3, 逐环节排查 L4, 逐环节排查 L5, 逐环节排查 L6]
 source: cert-manager 官方文档（较早版本）；ACME 验证、默认有效期与续期时机来自二手资料
 ---
-
 # cert-manager排查参考
 
 ## 是什么
@@ -33,6 +32,16 @@ source: cert-manager 官方文档（较早版本）；ACME 验证、默认有效
   - ACME —— 自动验证域名所有权的协议，Let's Encrypt 使用它
   - HTTP-01 与 DNS-01 —— 两种验证域名的方式
   - ingress-shim —— 监视 Ingress 并按注解自动创建 Certificate 的子组件
+
+## 软件原理（为什么这样设计）
+- 在 Kubernetes 里自动申请、保存和续期证书的组件：声明一个 Certificate，cert-manager 经签发者（Issuer 或 ClusterIssuer）完成签发，把证书和私钥存进 Secret，并在到期前自动续期
+- 证书一直 Not Ready、Ingress 没生成证书、ACME 挑战失败、没按时续期时，沿着 Certificate → CertificateRequest → Order → Challenge 这条链找到卡住的那一环
+- 官方文档来自较早版本，较新版本的字段与行为有变化，使用时以所用版本的官方文档为准
+- ingress-shim 监视 Ingress；至少要设置 cert-manager.io/issuer 或 cert-manager.io/cluster-issuer；kubernete
+- 名称、种类与组要对上；ClusterIssuer 不属于命名空间，与 Ingress 所在命名空间无关；签发者自身要处于就绪状态
+- 链路是 Certificate 到 CertificateRequest 到 Order 到 Challenge，ACME 签发才有 Order 与 Challenge
+- HTTP-01 要求集群可被公网访问，cert-manager 会临时创建 acmesolver 的 Pod、Service 与 Ingress；DNS-01 要求有权限创建 TXT 记录
+- 签发成功后证书与私钥存入该 Secret
 
 ## 组件与架构
 
@@ -103,65 +112,89 @@ flowchart LR
 - 没有长期停留的 Order 与 Challenge；到期前能自动续期。
 - Ingress 引用的 Secret 里是有效的证书。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：给 Ingress 或应用提供 TLS 证书；可通过显式 Certificate 资源触发，也可通过 Ingress 上的注解由 ingress-shim 自动创建。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「Certificate 一直没有就绪、Ingress 加了注解却没有生成 Certificate、Issuer 或 ClusterIssuer 未就绪、ACME 挑战失败、HTTP-01 验证访问不到」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 部署**
   - 正常：CRD 与控制器都在。
   - 异常：CRD 缺失；控制器没起来。
   - 区分点：整个体系都没动静，先确认安装与 API 可用。
-  - 证据落点：CRD 列表；cert-manager 的 Pod。
+  - 查看命令/日志：CRD 列表；cert-manager 的 Pod。
+  - 结论判据：出现「CRD 缺失；控制器没起来」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 签发者**
   - 正常：签发者就绪。
   - 异常：签发者未就绪，ACME 账户或配置有误。
   - 区分点：CertificateRequest 报签发者未就绪，就去 describe 签发者（R2）。
-  - 证据落点：Issuer 或 ClusterIssuer 的状况。
+  - 查看命令/日志：Issuer 或 ClusterIssuer 的状况。
+  - 结论判据：出现「签发者未就绪，ACME 账户或配置有误」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 触发**
   - 正常：Certificate 被创建。
   - 异常：Ingress 加了注解却没有 Certificate。
   - 区分点：检查是否至少设置了 issuer 或 cluster-issuer 注解（R1）。
-  - 证据落点：Ingress 的注解；生成的 Certificate。
+  - 查看命令/日志：Ingress 的注解；生成的 Certificate。
+  - 结论判据：出现「Ingress 加了注解却没有 Certificate」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 驱动流程**
   - 正常：各级对象依次创建。
   - 异常：某一级一直不推进。
   - 区分点：按链路从 Certificate 往下 describe，卡在哪一级看哪一级（R3）。
-  - 证据落点：各级对象的状况与事件。
+  - 查看命令/日志：各级对象的状况与事件。
+  - 结论判据：出现「某一级一直不推进」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P5 续期**
   - 正常：到期前自动续期。
   - 异常：没续期，证书过期。
   - 区分点：续期流程与首次签发相同，失败原因也相同，先看当前是否还能签发。
-  - 证据落点：Certificate 的状况与续期时间；cert-manager 日志。
+  - 查看命令/日志：Certificate 的状况与续期时间；cert-manager 日志。
+  - 结论判据：出现「没续期，证书过期」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 触发**
   - 正常：触发后创建 Certificate。
   - 异常：见 P3。
   - 区分点：同 P3。
-  - 证据落点：同 P3。
+  - 查看命令/日志：同 P3。
+  - 结论判据：出现「见 P3」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 请求**
   - 正常：CertificateRequest 被批准并交给签发者。
   - 异常：签发者未就绪或引用写错。
   - 区分点：核对 issuerRef 的名称、种类、组。
-  - 证据落点：CertificateRequest 的描述。
+  - 查看命令/日志：CertificateRequest 的描述。
+  - 结论判据：出现「签发者未就绪或引用写错」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 Order**
   - 正常：Order 创建并进行。
   - 异常：Order 失败。
   - 区分点：Order 失败的原因在其状态里，常与挑战有关〔待复核〕。
-  - 证据落点：Order 的状态。
+  - 查看命令/日志：Order 的状态。
+  - 结论判据：出现「Order 失败」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 挑战**
   - 正常：挑战通过。
   - 异常：HTTP-01 访问不到验证路径；DNS-01 TXT 没创建或没传播。
   - 区分点：常见原因有 DNS 未传播、Ingress 配置错误、防火墙挡住 HTTP-01 路径；DNS-01 需要 DNS 的 API 权限（R4）。
-  - 证据落点：Challenge 的描述与错误信息；DNS 记录；Ingress 与临时 solver。
+  - 查看命令/日志：Challenge 的描述与错误信息；DNS 记录；Ingress 与临时 solver。
+  - 结论判据：出现「HTTP-01 访问不到验证路径；DNS-01 TXT 没创建或没传播」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L5 写入 Secret**
   - 正常：Secret 里有证书与私钥，Ready 为 True。
   - 异常：Secret 不存在。
   - 区分点：Secret 没有说明签发没完成，回到上游环节找。
-  - 证据落点：Certificate 的状况；Secret 是否存在。
+  - 查看命令/日志：Certificate 的状况；Secret 是否存在。
+  - 结论判据：出现「Secret 不存在」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L6 使用与续期**
   - 正常：Ingress 用到新证书。
   - 异常：证书已更新但 Ingress 仍在用旧证书。
   - 区分点：看使用方是否重新加载了 Secret，细节见具体 Ingress 控制器条目。
-  - 证据落点：Ingress 的 TLS 引用；实际提供的证书。
-
+  - 查看命令/日志：Ingress 的 TLS 引用；实际提供的证书。
+  - 结论判据：出现「证书已更新但 Ingress 仍在用旧证书」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | Certificate 一直不就绪 | P4 L1 至 L5 | 链路中某一级卡住（R3） | 各级对象的状况与事件 | |
 | Ingress 加了注解没有 Certificate | P3 | 缺 issuer 或 cluster-issuer 注解（R1） | Ingress 注解 | oss/k8s-ingress.md |
@@ -185,6 +218,10 @@ flowchart LR
 | 注解 | kubernetes.io/tls-acme | 需要 ingress-shim 配置默认签发者 | P3 |
 | 注解 | acme.cert-manager.io/http01-ingress-class | 解决挑战使用的 Ingress 类 | L4 |
 | 注解 | cert-manager.io/duration、cert-manager.io/renew-before | 对应 Certificate 的 duration 与 renewBefore | P3 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

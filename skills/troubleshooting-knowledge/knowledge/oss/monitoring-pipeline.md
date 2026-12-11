@@ -22,7 +22,6 @@ evidence:
     covers: [资源匹配关系 R6, 资源匹配关系 R7, 控制面下发路径 P2, 控制面下发路径 P4, 逐环节排查 L2, 逐环节排查 L4]
 source: Prometheus Operator 官方排障文档与 metrics-server 官方 README；空选择器语义、目标状态与 APIService 细节来自二手资料
 ---
-
 # 监控采集链路排查参考
 
 ## 是什么
@@ -36,6 +35,15 @@ source: Prometheus Operator 官方排障文档与 metrics-server 官方 README�
   - 选择器 —— Prometheus 选中 ServiceMonitor，ServiceMonitor 选中 Service，是两个不同的选择
   - Metrics API —— metrics-server 经聚合层提供的资源用量接口
   - 聚合层 —— apiserver 把某些 API 转发给扩展服务的机制
+
+## 软件原理（为什么这样设计）
+- ServiceMonitor 创建了却没有目标、目标 down、kubectl top 报错、HPA 取不到指标时，沿管道逐层判断卡在选择、端口、权限、证书还是网络
+- 假设用 Prometheus Operator 管理 Prometheus；不用 Operator 的静态抓取配置规则不同。metrics-server 各版本默认值不同
+- 前者匹配 ServiceMonitor 自己的标签，后者选择含有 ServiceMonitor 的命名空间
+- namespaceSelector 选目标 Service 所在命名空间，selector 匹配的是 Service 的标签，不是 Deployment 或 Pod 的标签
+- 对应 Service 端口的名字，不是 Pod 或容器的端口名；也可用 targetPort 按名字或编号选 Pod 容器端口，二者都设时 port 优先〔待复核〕
+- 需要对相关资源有 get、list、watch；serviceDiscoveryRole 未设时继承 Prometheus，都未设用 Endpoints；kubelet 的 Endpoint
+- Operator 拒绝无效资源并发出事件；生成的配置存放在一个 Secret 里，ServiceMonitor 名字被编码进去，可直接搜索
 
 ## 组件与架构
 
@@ -110,65 +118,89 @@ flowchart LR
 - Prometheus 的服务账号有足够的发现权限；没有被 Operator 拒绝的资源。
 - APIService 为可用，kubectl top 能给出各节点与 Pod 的用量。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：搭监控、写告警、用 kubectl top 与 HPA 的人。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「ServiceMonitor 存在但 Prometheus 里没有目标、目标状态为 down、目标出现但没有指标、kubectl top 报 Metrics API not available、提示 metrics not available yet」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 选择器配置**
   - 正常：选择器覆盖了需要的 ServiceMonitor。
   - 异常：选择器与 ServiceMonitor 的标签或命名空间不匹配；误用 null。
   - 区分点：用 Helm 部署时，发布名本身不是选择器配置，要看 Prometheus 资源的实际 spec（R1、R6）。
-  - 证据落点：Prometheus 资源的选择器字段。
+  - 查看命令/日志：Prometheus 资源的选择器字段。
+  - 结论判据：出现「选择器与 ServiceMonitor 的标签或命名空间不匹配；误用 null」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 采集声明**
   - 正常：选择、端口名都写对。
   - 异常：标签写在 Deployment 上；端口写成数字或容器端口名。
   - 区分点：port 要对应 Service 的端口名（R2、R3）。
-  - 证据落点：ServiceMonitor 的 selector 与 endpoints；Service 的标签与端口名。
+  - 查看命令/日志：ServiceMonitor 的 selector 与 endpoints；Service 的标签与端口名。
+  - 结论判据：出现「标签写在 Deployment 上；端口写成数字或容器端口名」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 Operator 校验**
   - 正常：资源被调和进配置。
   - 异常：资源被拒绝。
   - 区分点：对象存在却不在生成的配置里，先看该对象的事件，再搜生成配置里有没有它的名字（R5）。
-  - 证据落点：事件；存放生成配置的 Secret。
+  - 查看命令/日志：事件；存放生成配置的 Secret。
+  - 结论判据：出现「资源被拒绝」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 发现与抓取**
   - 正常：目标被发现并抓取。
   - 异常：有任务没有目标；有目标但 down。
   - 区分点：没有目标是发现层问题，有目标但 down 是抓取层问题（R7）。
-  - 证据落点：Prometheus 的 Service discovery 与 Target health 页。
+  - 查看命令/日志：Prometheus 的 Service discovery 与 Target health 页。
+  - 结论判据：出现「有任务没有目标；有目标但 down」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P5 metrics-server 前提**
   - 正常：前提都满足。
   - 异常：聚合层未启用；节点未启用 Webhook 认证授权；运行时不提供容器指标。
   - 区分点：这些是集群与发行版层面的前提，不是 metrics-server 配置能解决的。
-  - 证据落点：apiserver 与 kubelet 的配置；运行时能力。
+  - 查看命令/日志：apiserver 与 kubelet 的配置；运行时能力。
+  - 结论判据：出现「聚合层未启用；节点未启用 Webhook 认证授权；运行时不提供容器指标」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 选中 ServiceMonitor**
   - 正常：被选中。
   - 异常：不在范围内。
   - 区分点：看命名空间标签与 ServiceMonitor 标签是否被选择器覆盖。
-  - 证据落点：生成配置里是否有该名字。
+  - 查看命令/日志：生成配置里是否有该名字。
+  - 结论判据：出现「不在范围内」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 选中 Service**
   - 正常：选中。
   - 异常：选不到。
   - 区分点：用 ServiceMonitor 的 selector 去列 Service，列不出就说明标签对不上。
-  - 证据落点：按 selector 查到的 Service 列表。
+  - 查看命令/日志：按 selector 查到的 Service 列表。
+  - 结论判据：出现「选不到」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 端口与权限**
   - 正常：端口解析成功，有权限。
   - 异常：端口名对不上；缺发现权限；kubelet 目标因 Endpoints 弃用而发现不到。
   - 区分点：选择都匹配而端点解析不出，先查端口名；发现不到再查 RBAC 与 serviceDiscoveryRole（R3、R4）。
-  - 证据落点：Service 端口名；Prometheus 服务账号的权限。
+  - 查看命令/日志：Service 端口名；Prometheus 服务账号的权限。
+  - 结论判据：出现「端口名对不上；缺发现权限；kubelet 目标因 Endpoints 弃用而发现不到」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 抓取状态**
   - 正常：up。
   - 异常：down，或有目标但没有指标。
   - 区分点：down 看目标的网络、认证与路径；没有指标可能是被重新标记丢弃，见指标条目。
-  - 证据落点：目标页的错误信息。
+  - 查看命令/日志：目标页的错误信息。
+  - 结论判据：出现「down，或有目标但没有指标」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L5 metrics-server 采集**
   - 正常：从各 kubelet 取到用量。
   - 异常：证书校验失败；到 kubelet 的网络不通；选了不可达的地址。
   - 区分点：看 metrics-server 日志里的是证书错误还是连接错误；证书问题回到 集群证书排查参考，不要在生产里长期用 --kubelet-insecure-tls（R8、R9）。
-  - 证据落点：metrics-server 日志；节点地址类型与 kubelet 端口。
+  - 查看命令/日志：metrics-server 日志；节点地址类型与 kubelet 端口。
+  - 结论判据：出现「证书校验失败；到 kubelet 的网络不通；选了不可达的地址」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L6 Metrics API**
   - 正常：kubectl top 有数据。
   - 异常：Metrics API not available；metrics not available yet。
   - 区分点：前者看 APIService 与控制面到 metrics-server 的连通；后者多为刚安装或刚启动，等一会儿（R10）。
-  - 证据落点：APIService 的 Available 状态；metrics-server 的就绪状态。
-
+  - 查看命令/日志：APIService 的 Available 状态；metrics-server 的就绪状态。
+  - 结论判据：出现「Metrics API not available；metrics not available yet」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | ServiceMonitor 存在但 Prometheus 里没有目标 | L1 L2 | 没被 Prometheus 选中，或没选中 Service（R1、R2） | 选择器；生成配置 | |
 | ServiceMonitor 不在生成的配置里 | P3 | 被 Operator 拒绝或不在选择范围（R5） | 事件；配置 Secret | |
@@ -193,6 +225,10 @@ flowchart LR
 | 错误 | Metrics API not available | metrics.k8s.io 不可用 | L6 |
 | 错误 | metrics not available yet | 还没有采集到数据 | L6 |
 | APIService | v1beta1.metrics.k8s.io 的 Available | 聚合 API 是否可用〔待复核〕 | L6 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

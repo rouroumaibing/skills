@@ -22,7 +22,6 @@ evidence:
     covers: [资源匹配关系 R9, 控制面下发路径 P3, 控制面下发路径 P5]
 source: Kubernetes 官方文档（Deployment 滚动更新、StatefulSet API 参考）；DaemonSet 与部分状况原因来自二手资料
 ---
-
 # 工作负载控制器排查参考
 
 ## 是什么
@@ -36,6 +35,15 @@ source: Kubernetes 官方文档（Deployment 滚动更新、StatefulSet API 参�
   - ReplicaSet —— Deployment 用它保存每个修订并管理该修订的 Pod
   - 序号 —— StatefulSet 里每个 Pod 的编号，决定创建与更新的顺序
   - partition —— StatefulSet 滚动更新的分区序号
+
+## 软件原理（为什么这样设计）
+- 滚动更新卡住、副本数不对、更新没触发、StatefulSet 不往后走、DaemonSet 某些节点缺 Pod 时，判断是控制器的更新规则在起作用，还是 Pod 本身起不来
+- 控制器运行在 kube-controller-manager 内。StatefulSet 的 maxUnavailable 与起始序号是较新特性，使用前确认版本
+- 对 .spec.template 的任何修改都触发滚动更新，用新配置创建新 Pod 并逐步终止旧 Pod；新 ReplicaSet 的名字与 Pod 标签里带模板哈希；只改副本数不改模板不会
+- 默认都是 25%，可写绝对值或百分比，以期望副本数为基数，maxUnavailable 向下取整、maxSurge 向上取整；两者不能同时为 0〔待复核〕
+- 在 progressDeadlineSeconds（默认 600 秒）内没有进展，Progressing 被标为 False，原因为 ProgressDeadlineExceeded〔待复核
+- 历史保存在 ReplicaSet 里，默认保留 10 个旧 ReplicaSet；CHANGE-CAUSE 取自 kubernetes.io/change-cause 注解
+- 暂停期间可做多处修改，恢复时一并应用
 
 ## 组件与架构
 
@@ -107,65 +115,89 @@ flowchart LR
 - Progressing 为真，Available 为真；没有长时间停滞。
 - StatefulSet 的各 Pod 按序号就绪，PVC 与 Pod 一一对应；DaemonSet 每个预期节点一个 Pod。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：所有以工作负载形式运行的应用；用户改模板或副本数，控制器负责对齐。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「滚动更新卡住、Deployment 一直未就绪、新旧副本数异常、更新期间可用副本变少、修改后没有触发更新」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 触发更新**
   - 正常：修改模板后开始滚动更新。
   - 异常：改了没触发；发布处于暂停。
   - 区分点：只有对 .spec.template 的修改才触发；暂停时改动会等恢复后一并应用（R1、R5）。
-  - 证据落点：Deployment 是否 paused；模板是否真的变化。
+  - 查看命令/日志：Deployment 是否 paused；模板是否真的变化。
+  - 结论判据：出现「改了没触发；发布处于暂停」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 新旧交接**
   - 正常：新 ReplicaSet 扩容、旧的缩容。
   - 异常：副本数比预期多或少。
   - 区分点：按 maxSurge 与 maxUnavailable 计算允许范围，百分比有取整（R2）；两者都为 0 无法推进。
-  - 证据落点：新旧 ReplicaSet 的副本数；strategy 的取值。
+  - 查看命令/日志：新旧 ReplicaSet 的副本数；strategy 的取值。
+  - 结论判据：出现「副本数比预期多或少」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 创建 Pod**
   - 正常：Pod 被创建并进入调度与启动。
   - 异常：Pod 迟迟创建不出来。
   - 区分点：控制器已创建 Pod 之后的问题转到 Pod排查参考。
-  - 证据落点：ReplicaSet 的副本数与事件。
+  - 查看命令/日志：ReplicaSet 的副本数与事件。
+  - 结论判据：出现「Pod 迟迟创建不出来」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 StatefulSet 有序创建**
   - 正常：Pod 按序号就绪。
   - 异常：某个 Pod 不就绪，后面的都不创建。
   - 区分点：OrderedReady 下前一个就绪才继续（R7）；Parallel 则不受此限制。
-  - 证据落点：各 Pod 的就绪状态；podManagementPolicy。
+  - 查看命令/日志：各 Pod 的就绪状态；podManagementPolicy。
+  - 结论判据：出现「某个 Pod 不就绪，后面的都不创建」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P5 DaemonSet 铺开**
   - 正常：每个匹配节点一个 Pod。
   - 异常：某些节点没有 Pod。
   - 区分点：看节点选择器、污点容忍与节点资源（R9）。
-  - 证据落点：节点标签与污点；DaemonSet 的 Pod 分布。
+  - 查看命令/日志：节点标签与污点；DaemonSet 的 Pod 分布。
+  - 结论判据：出现「某些节点没有 Pod」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 触发**
   - 正常：模板变化即触发。
   - 异常：见 P1。
   - 区分点：同 P1。
-  - 证据落点：同 P1。
+  - 查看命令/日志：同 P1。
+  - 结论判据：出现「见 P1」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 交接**
   - 正常：按节奏推进。
   - 异常：更新期间可用副本明显减少。
   - 区分点：maxUnavailable 为 25% 在 4 个副本下一次会少 1 个，对要求高可用的服务应调小。
-  - 证据落点：strategy 的参数。
+  - 查看命令/日志：strategy 的参数。
+  - 结论判据：出现「更新期间可用副本明显减少」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 新 Pod 就绪**
   - 正常：新 Pod 就绪后继续。
   - 异常：新 Pod 一直不就绪，发布卡住。
   - 区分点：发布停滞通常是新 Pod 启动失败，要去看新 Pod，而不是继续看 Deployment（R3）。
-  - 证据落点：新 Pod 的状态与事件，见 Pod排查参考。
+  - 查看命令/日志：新 Pod 的状态与事件，见 Pod排查参考。
+  - 结论判据：出现「新 Pod 一直不就绪，发布卡住」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 进度判定**
   - 正常：期限内有进展。
   - 异常：Progressing 为 False。
   - 区分点：这只说明在期限内没有进展，并不会自动回滚；根因仍在新 Pod。
-  - 证据落点：Deployment 的状况与 Events。
+  - 查看命令/日志：Deployment 的状况与 Events。
+  - 结论判据：出现「Progressing 为 False」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L5 回滚与暂停**
   - 正常：可回到旧修订。
   - 异常：回滚后配置不对；找不到更早的修订。
   - 区分点：历史取决于保留的旧 ReplicaSet 数；回滚是回到某个修订的模板。
-  - 证据落点：ReplicaSet 列表；修订与 change-cause。
+  - 查看命令/日志：ReplicaSet 列表；修订与 change-cause。
+  - 结论判据：出现「回滚后配置不对；找不到更早的修订」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L6 StatefulSet 更新**
   - 正常：按序号推进，到 partition 为止。
   - 异常：更新只更新了部分 Pod；OnDelete 下没有自动更新。
   - 区分点：partition 非 0 时序号小于它的保持旧版本，OnDelete 要手动删 Pod 才会重建（R7）。
-  - 证据落点：updateStrategy 与 partition；各 Pod 的版本。
-
+  - 查看命令/日志：updateStrategy 与 partition；各 Pod 的版本。
+  - 结论判据：出现「更新只更新了部分 Pod；OnDelete 下没有自动更新」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | 滚动更新卡住 | L3 L4 | 新 Pod 启动失败（R3） | 新 Pod 的状态与事件 | oss/k8s-pod.md |
 | Progressing 为 False，ProgressDeadlineExceeded | L4 | 进度期限内没有进展（R3）〔待复核〕 | Deployment 的状况 | oss/k8s-pod.md |
@@ -190,6 +222,10 @@ flowchart LR
 | 注解 | kubernetes.io/change-cause | 修订的变更原因，显示在 rollout history | L5 |
 | 策略取值 | OrderedReady、Parallel | StatefulSet 的 Pod 管理方式 | P4 |
 | 策略取值 | RollingUpdate、OnDelete | StatefulSet 的更新方式 | L6 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

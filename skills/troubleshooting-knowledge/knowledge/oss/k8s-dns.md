@@ -16,7 +16,6 @@ evidence:
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R3, 资源匹配关系 R4, 资源匹配关系 R5, 资源匹配关系 R6, 控制面下发路径 P1, 控制面下发路径 P2, 逐环节排查 L1, 逐环节排查 L2, 逐环节排查 L3, 逐环节排查 L4]
 source: Kubernetes 官方文档（DNS for Services and Pods）
 ---
-
 # 集群DNS排查参考
 
 ## 是什么
@@ -30,6 +29,16 @@ source: Kubernetes 官方文档（DNS for Services and Pods）
   - ndots —— 名字里点的个数低于它时，先按 search 列表补全
   - dnsPolicy —— Pod 的 DNS 策略
   - headless Service —— 没有集群 IP，解析结果是后端 Pod 地址集合
+
+## 软件原理（为什么这样设计）
+- 集群内用名字访问 Service 和 Pod 的解析机制：kubelet 给每个 Pod 写好解析配置，集群 DNS 服务根据 API 里的 Service 与 Pod 信息生成记录并回答查询
+- 让工作负载用稳定的名字而不是 IP 找到 Service；同时决定集群外的域名怎么解析
+- 规范只保证文档列出的名字布局，其余即使能解析也是实现细节，随时可能变化
+- ClusterFirst 时 nameserver 指向集群 DNS，search 含 Pod 命名空间与集群域，选项含 ndots:5；hostNetwork 的 Pod 需用 Clust
+- search 列表的各后缀依次用来补全查询；点少于 ndots 时先补全再原样查〔待复核〕
+- 普通 Service 解析到集群 IP（按 IP 族给 A 或 AAAA）；headless Service 解析到全部后端 Pod 地址；命名端口另有 SRV 记录
+- 需要存在与 subdomain 同名的 headless Service；Pod 需就绪，除非 Service 设了 publishNotReadyAddresses
+- ClusterFirst 下不匹配集群域后缀的查询被集群 DNS 转发到上游
 
 ## 组件与架构
 
@@ -88,40 +97,54 @@ flowchart LR
 - 同命名空间用短名、跨命名空间用 name.namespace 都能解析；Service 全名能解析到预期 IP。
 - 集群外域名经上游正常解析。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：Pod 里的应用发起域名查询，由 Pod 内的 resolv.conf 决定查询怎么展开、发给谁。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「Service 名解析失败、跨命名空间解析不到、短名解析不到、解析出多个 Pod IP、Pod 域名解析不到」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 resolv.conf 生成**
   - 正常：内容与 dnsPolicy、dnsConfig 一致。
   - 异常：hostNetwork 的 Pod 没用 ClusterFirstWithHostNet，拿不到集群 DNS；dnsPolicy 设为 None 却没给 dnsConfig。
   - 区分点：集群域名不通而 Pod 用了宿主网络，先查策略（R1）。
-  - 证据落点：Pod 的 spec.dnsPolicy；Pod 内 resolv.conf。
+  - 查看命令/日志：Pod 的 spec.dnsPolicy；Pod 内 resolv.conf。
+  - 结论判据：出现「hostNetwork 的 Pod 没用 ClusterFirstWithHostNet，拿不到集群 DNS；dnsPolicy 设为 None 却没给 d…」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 记录生成**
   - 正常：Service 与符合条件的 Pod 都有对应记录。
   - 异常：Pod 记录缺失，因为没有同名 headless Service、Pod 未就绪、或没设 hostname 与 subdomain。
   - 区分点：Service 记录正常而 Pod 记录缺失，看 R4 的三个条件。
-  - 证据落点：Pod 的 hostname、subdomain 与就绪状态；对应 headless Service。
+  - 查看命令/日志：Pod 的 hostname、subdomain 与就绪状态；对应 headless Service。
+  - 结论判据：出现「Pod 记录缺失，因为没有同名 headless Service、Pod 未就绪、或没设 hostname 与 subdomain」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 名字展开**
   - 正常：短名按 search 列表补全后命中。
   - 异常：短名跨命名空间解析不到；带点的名字被先补全，多出失败查询。
   - 区分点：同一个名字写短名失败、写全名成功，说明是展开问题（R2、R6）。
-  - 证据落点：resolv.conf 的 search 与 ndots。
+  - 查看命令/日志：resolv.conf 的 search 与 ndots。
+  - 结论判据：出现「短名跨命名空间解析不到；带点的名字被先补全，多出失败查询」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 到达集群 DNS**
   - 正常：查询能到集群 DNS 的 Service 地址并被转发到某个 DNS Pod。
   - 异常：所有解析都超时；只有部分节点超时。
   - 区分点：全部名字都失败而 DNS Pod 正常，问题多在 Service 转发这一环，见 Service排查参考与 kube-proxy排查参考。
-  - 证据落点：nameserver 对应 Service 的端点；失败节点的规则。
+  - 查看命令/日志：nameserver 对应 Service 的端点；失败节点的规则。
+  - 结论判据：出现「所有解析都超时；只有部分节点超时」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 集群域名应答**
   - 正常：普通 Service 返回集群 IP，headless 返回 Pod 地址集合。
   - 异常：普通 Service 返回空或 NXDOMAIN；返回多个地址而预期是一个。
   - 区分点：Service 名拼错或命名空间不对优先排除；返回多个地址看是否是 headless（R3）。
-  - 证据落点：Service 的 clusterIP 与端点；应答内容。
+  - 查看命令/日志：Service 的 clusterIP 与端点；应答内容。
+  - 结论判据：出现「普通 Service 返回空或 NXDOMAIN；返回多个地址而预期是一个」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 转发上游**
   - 正常：集群外域名正常返回。
   - 异常：集群外域名失败而集群内正常。
   - 区分点：集群内外表现不同，问题在上游转发配置，而不在记录生成。
-  - 证据落点：集群 DNS 的上游转发配置，见 CoreDNS排查参考。
-
+  - 查看命令/日志：集群 DNS 的上游转发配置，见 CoreDNS排查参考。
+  - 结论判据：出现「集群外域名失败而集群内正常」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | 短名跨命名空间查不到 | L1 | 短名只在本命名空间查（R6） | 查询名；Pod 所在命名空间 | |
 | 集群域名全部解析超时 | L2 | 到集群 DNS 的服务地址不通（R1） | nameserver 对应 Service 与端点 | |
@@ -139,6 +162,10 @@ flowchart LR
 | resolv.conf | options ndots:5 | 默认的补全触发阈值 | L1 |
 | DNS 应答 | NXDOMAIN | 名字不存在；先排除拼写与命名空间 | L1 L3 |
 | 记录类型 | SRV | 为 Service 的命名端口生成 | L3 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

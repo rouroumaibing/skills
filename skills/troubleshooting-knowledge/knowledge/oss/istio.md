@@ -19,7 +19,6 @@ evidence:
     covers: [资源匹配关系 R1, 资源匹配关系 R2, 资源匹配关系 R5, 资源匹配关系 R6, 控制面下发路径 P1, 控制面下发路径 P2, 逐环节排查 L1, 逐环节排查 L3]
 source: Istio 官方文档（Ambient 与控制面）；Sidecar 注入与流量管理对象细节来自二手资料
 ---
-
 # istio排查参考
 
 ## 是什么
@@ -34,6 +33,15 @@ source: Istio 官方文档（Ambient 与控制面）；Sidecar 注入与流量�
   - ztunnel —— Ambient 的每节点四层代理，负责 mTLS 与安全隧道
   - waypoint —— Ambient 里按命名空间或服务部署的七层 Envoy 代理
   - HBONE —— ztunnel 之间使用的基于 HTTP CONNECT 的隧道协议
+
+## 软件原理（为什么这样设计）
+- 服务经过网格后出现 503、连接被拒、规则不生效时，先判断流量走的是哪种数据面，再判断是没纳入网格、配置没下发、规则不匹配，还是 mTLS 不通
+- **排查前先确认当前是 Sidecar 还是 Ambient**，两者链路不同，同一个集群里不同命名空间可能用不同模式。Ambient 的一些限制随版本变化（见文末）
+- Sidecar：istio-injection 为 enabled，或 istio.io/rev 指定修订；两者并存时 istio-injection 优先；Ambient：istio.io
+- 注入发生在 Pod 创建时，由准入 webhook 加上 istio-proxy 容器；Pod 上的 sidecar.istio.io/inject 为 false 可覆盖命名空间设置
+- 经 xDS 下发：sidecar、waypoint、网关用完整配置，ztunnel 用简化的资源，并经 xDS 获取本节点各 Pod 服务账号的 mTLS 证书
+- 只有四层需求时仅 ztunnel 处理；七层功能需要 waypoint；用 istio.io/use-waypoint 标签指向它，默认在同一命名空间查找，策略由目的端的 waypoint
+- VirtualService 的 hosts 与匹配决定路由，目的地可带子集与权重；DestinationRule 定义子集与连接池、异常检测等；二者对应 envoy排查参考里的路由与集群〔
 
 ## 组件与架构
 
@@ -101,55 +109,75 @@ flowchart LR
 - 命名空间标签与预期的数据面模式一致，Sidecar 模式下的 Pod 都带有 istio-proxy 容器。
 - 路由规则命中预期的目的地与子集，mTLS 双方一致。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：被纳入网格的命名空间里的工作负载；外部流量常经网格的入口网关进入。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「sidecar 没有被注入、启用注入后已有 Pod 没有 sidecar、配置没有下发到代理、返回 503、mTLS 握手失败或连接被拒绝」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 控制面**
   - 正常：istiod 就绪。
   - 异常：istiod 不可用或资源吃紧，配置推送变慢。
   - 区分点：所有代理都变陈旧，先看 istiod；大规模时配置没有做范围限定会放大压力。
-  - 证据落点：istiod 的状态与日志。
+  - 查看命令/日志：istiod 的状态与日志。
+  - 结论判据：出现「istiod 不可用或资源吃紧，配置推送变慢」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 纳管**
   - 正常：标签正确，Pod 已注入。
   - 异常：标签写错；两个标签并存；先有 Pod 后加标签。
   - 区分点：Pod 里没有 istio-proxy 容器，先看命名空间标签，再看 Pod 创建的先后（R1、R2）。
-  - 证据落点：命名空间标签；Pod 的容器列表。
+  - 查看命令/日志：命名空间标签；Pod 的容器列表。
+  - 结论判据：出现「标签写错；两个标签并存；先有 Pod 后加标签」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 配置下发**
   - 正常：代理的配置与 istiod 同步。
   - 异常：代理状态为 STALE，配置陈旧〔待复核〕。
   - 区分点：STALE 通常指代理与控制面连通有问题；对象正确但行为不符，先怀疑没推送。
-  - 证据落点：istioctl 的同步状态；代理收到的配置。
+  - 查看命令/日志：istioctl 的同步状态；代理收到的配置。
+  - 结论判据：出现「代理状态为 STALE，配置陈旧〔待复核〕」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 waypoint 部署**
   - 正常：waypoint 的 Deployment 与 Service 已自动创建。
   - 异常：Gateway 存在但 waypoint 没起来。
   - 区分点：看 gatewayClassName 是否为 istio-waypoint，以及命名空间是否已标记为 ambient。
-  - 证据落点：waypoint 的 Gateway 与其 Deployment。
+  - 查看命令/日志：waypoint 的 Gateway 与其 Deployment。
+  - 结论判据：出现「Gateway 存在但 waypoint 没起来」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 流量接管**
   - 正常：流量经本 Pod 的 sidecar。
   - 异常：Pod 没有 sidecar，流量绕过网格。
   - 区分点：参见 P2。
-  - 证据落点：Pod 的容器与流量路径。
+  - 查看命令/日志：Pod 的容器与流量路径。
+  - 结论判据：出现「Pod 没有 sidecar，流量绕过网格」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 sidecar 到 sidecar**
   - 正常：路由与 mTLS 生效。
   - 异常：503、连接被拒、404。
   - 区分点：先看响应标志，再按 envoy排查参考判断是路由、集群还是端点；mTLS 方面看两端模式是否一致（R6）。
-  - 证据落点：代理访问日志的响应标志；两端的 PeerAuthentication。
+  - 查看命令/日志：代理访问日志的响应标志；两端的 PeerAuthentication。
+  - 结论判据：出现「503、连接被拒、404」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 交给应用**
   - 正常：请求到达应用端口。
   - 异常：上游应用自己返回错误。
   - 区分点：响应标志为 - 而有错误，说明是应用返回的。
-  - 证据落点：应用日志；访问日志。
+  - 查看命令/日志：应用日志；访问日志。
+  - 结论判据：出现「上游应用自己返回错误」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 ztunnel 之间**
   - 正常：HBONE 隧道建立，身份认证通过。
   - 异常：证书获取失败，连接被拒。
   - 区分点：四层与身份问题看 ztunnel，不涉及 waypoint 与七层规则（R7）。
-  - 证据落点：ztunnel 日志；服务账号与证书状态。
+  - 查看命令/日志：ztunnel 日志；服务账号与证书状态。
+  - 结论判据：出现「证书获取失败，连接被拒」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L5 waypoint**
   - 正常：七层规则与策略生效。
   - 异常：七层规则不生效；流量没有经过 waypoint。
   - 区分点：看标签是否指向了 waypoint，以及命名空间或服务是否已纳入（R4）。
-  - 证据落点：istio.io/use-waypoint 标签；waypoint 的状态。
-
+  - 查看命令/日志：istio.io/use-waypoint 标签；waypoint 的状态。
+  - 结论判据：出现「七层规则不生效；流量没有经过 waypoint」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | Pod 里没有 istio-proxy | P2 L1 | 命名空间没标签，或先有 Pod 后加标签（R1、R2） | 命名空间标签；Pod 创建时间 | oss/k8s-pod.md |
 | 两个注入标签并存行为不符 | P2 | istio-injection 优先于 istio.io/rev（R1） | 命名空间标签 | |
@@ -173,6 +201,10 @@ flowchart LR
 | 命名空间标签 | istio.io/dataplane-mode=ambient | 纳入 Ambient | P2 |
 | 标签 | istio.io/use-waypoint | 指向 waypoint | L5 |
 | 容器 | istio-proxy | 被注入的 sidecar，暴露 15090 等端口〔待复核〕 | L1 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |

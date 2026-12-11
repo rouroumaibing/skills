@@ -25,7 +25,6 @@ evidence:
     covers: [资源匹配关系 R1, 资源匹配关系 R4, 资源匹配关系 R5, 控制面下发路径 P1, 控制面下发路径 P2, 控制面下发路径 P3, 控制面下发路径 P4, 逐环节排查 L1, 逐环节排查 L4]
 source: Gateway API 官方 API 参考与官方库注释、Kubernetes 官方 Gateway API 概念页；状况语义等部分内容来自二手资料
 ---
-
 # GatewayAPI排查参考
 
 ## 是什么
@@ -39,6 +38,16 @@ source: Gateway API 官方 API 参考与官方库注释、Kubernetes 官方 Gate
   - parentRefs —— Route 指明要附着的 Gateway
   - allowedRoutes —— 监听器声明允许哪些 Route 附着
   - 状况（conditions）—— 各对象 status 里的 Accepted、Programmed、ResolvedRefs 等
+
+## 软件原理（为什么这样设计）
+- 用一组分角色的 API 对象描述"流量从哪个入口进来、按什么规则转到哪个 Service"：GatewayClass 声明谁来实现，Gateway 打开入口，Route 声明转发规则，ReferenceGrant 授权跨命名空间引用
+- 把"路由不通"拆成可对照状态条件的几步：控制器接受了没有、入口就绪了没有、Route 附着上没有、后端引用解析成功没有
+- API 组为 gateway.networking.k8s.io，稳定版本 v1；不同资源处在 Standard 或 Experimental 通道，随版本变化，以所装 CRD 为准
+- 每个 Gateway 恰好关联一个 GatewayClass，GatewayClass 说明负责管理它的控制器，由该控制器认领；GatewayClass 是集群级资源，另有 Accepted
+- 每个监听器有端口、协议与可选主机名；Gateway 可以已 Accepted 但尚未 Programmed
+- Route 通过 parentRefs 附着；监听器的 allowedRoutes 决定是否允许；Gateway 在别的命名空间时 parentRefs 要写 namespace
+- 主机名需要与所附监听器相容〔待复核〕
+- rules 里的 matches 决定命中哪条规则，每条规则带自己的 backendRefs
 
 ## 组件与架构
 
@@ -104,50 +113,68 @@ flowchart LR
 - 每条 Route 在其父 Gateway 下 Accepted 与 ResolvedRefs 都为真。
 - 后端 Service 有可用端点，跨命名空间引用都有对应的 ReferenceGrant。
 
+## 使用流程（怎么复现、从哪进）
+- **正常使用**：基础设施提供者建 GatewayClass，集群运维建 Gateway，应用开发者建 Route；外部流量到达 Gateway 的某个监听器。
+- **复现入口**：按使用方法发起访问或变更配置，即可暴露「Gateway 不生效、Route 没有附着到 Gateway、路由被监听器拒绝、后端引用解析失败、跨命名空间引用被拒绝」这类症状；按异常归因速查表定位到具体环节后逐环取证。
+
 ## 逐环节排查（沿链路对照）
 - **P1 GatewayClass**
   - 正常：GatewayClass 存在且 Accepted。
   - 异常：GatewayClass 没被接受，或对应控制器没在运行。
   - 区分点：整个体系都不动，先看 GatewayClass 与控制器（R1）。
-  - 证据落点：GatewayClass 的 Accepted 状况；控制器 Pod 与日志。
+  - 查看命令/日志：GatewayClass 的 Accepted 状况；控制器 Pod 与日志。
+  - 结论判据：出现「GatewayClass 没被接受，或对应控制器没在运行」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P2 Gateway**
   - 正常：Gateway 为 Accepted，随后 Programmed。
   - 异常：Accepted 为真而 Programmed 为假；Gateway 根本没被接受。
   - 区分点：Accepted 说明控制器认可了对象，Programmed 才说明底层入口已配置好，二者不能混为一谈（R2、R7）。
-  - 证据落点：Gateway 的 conditions 里的原因与信息。
+  - 查看命令/日志：Gateway 的 conditions 里的原因与信息。
+  - 结论判据：出现「Accepted 为真而 Programmed 为假；Gateway 根本没被接受」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P3 Route 附着**
   - 正常：Route 在父 Gateway 下 Accepted 为真。
   - 异常：Route 没被接受，原因是没有监听器允许它；parentRefs 写错或漏了 namespace。
   - 区分点：看 Route 的 status 里每个父对象的状况，原因如 NotAllowedByListeners 直接指向监听器的 allowedRoutes（R3）。
-  - 证据落点：Route 的 status.parents 下的状况；监听器的 allowedRoutes。
+  - 查看命令/日志：Route 的 status.parents 下的状况；监听器的 allowedRoutes。
+  - 结论判据：出现「Route 没被接受，原因是没有监听器允许它；parentRefs 写错或漏了 namespace」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **P4 数据面落实**
   - 正常：控制器把配置下发到数据面。
   - 异常：状况都为真但流量仍不通。
   - 区分点：状况只代表控制器对 API 对象的判断，数据面是否真的生效要看具体实现，见对应软件条目。
-  - 证据落点：数据面实际配置；控制器日志。
+  - 查看命令/日志：数据面实际配置；控制器日志。
+  - 结论判据：出现「状况都为真但流量仍不通」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L1 监听器入口**
   - 正常：请求到达预期监听器。
   - 异常：端口、协议或主机名与监听器不符。
   - 区分点：先确认入口地址与端口，再看 Gateway 的 Programmed（R2）。
-  - 证据落点：Gateway 的 listeners 与 addresses。
+  - 查看命令/日志：Gateway 的 listeners 与 addresses。
+  - 结论判据：出现「端口、协议或主机名与监听器不符」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L2 Route 匹配**
   - 正常：请求命中预期 Route 与规则。
   - 异常：Route 虽存在但没参与匹配，因为没被接受；主机名或匹配条件对不上。
   - 区分点：Route 状况不是 Accepted 时不会生效；已接受但不命中则看 hostnames 与 matches（R4、R5）。
-  - 证据落点：Route 的状况；hostnames 与 matches。
+  - 查看命令/日志：Route 的状况；hostnames 与 matches。
+  - 结论判据：出现「Route 虽存在但没参与匹配，因为没被接受；主机名或匹配条件对不上」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L3 后端选择**
   - 正常：backendRefs 已解析。
   - 异常：ResolvedRefs 为假，后端不存在或缺授权。
   - 区分点：后端在别的命名空间时，先看目标命名空间有没有 ReferenceGrant（R6）。
-  - 证据落点：Route 状况里的 ResolvedRefs；ReferenceGrant。
+  - 查看命令/日志：Route 状况里的 ResolvedRefs；ReferenceGrant。
+  - 结论判据：出现「ResolvedRefs 为假，后端不存在或缺授权」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
+
 - **L4 到达端点**
   - 正常：流量到达 Service 的端点。
   - 异常：路由与引用都对，后端仍失败。
   - 区分点：转到 Service排查参考 排查端点与 targetPort。
-  - 证据落点：后端 Service 与 EndpointSlice。
-
+  - 查看命令/日志：后端 Service 与 EndpointSlice。
+  - 结论判据：出现「路由与引用都对，后端仍失败」即判本环异常；未见且查看命令/日志处显示正常取值则排除本环
 ## 异常归因速查
-| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 证据位 | 详细条目 |
+| 现象 / 错误码 | 环节 | 归因类别（回指 R#） | 查看命令/日志 | 详细条目 |
 |---|---|---|---|---|
 | Gateway 没被接受 | P1 P2 | 类名错误或控制器未运行（R1） | GatewayClass 与 Gateway 的状况 | |
 | Accepted 为真但 Programmed 为假 | P2 | 底层入口尚未配置好（R2、R7） | Gateway 状况的原因与信息 | |
@@ -168,6 +195,10 @@ flowchart LR
 | Route 状况 | ResolvedRefs | 所有引用（如后端）已解析 | L3 |
 | 状况的原因 | NotAllowedByListeners | 没有监听器的 allowedRoutes 允许该 Route | P3 |
 | 状况的原因 | BackendNotFound | 引用的后端不存在 | L3 |
+
+## 已验证组合（版本/环境特例数据，升级只更本节）
+- 本条为版本无关或按文档版本范围适用的通用参考；具体版本与环境取值见 frontmatter 的 versions 与正文「形态与版本」。
+- 环境特例不写进 oss，落到对应 personal 条目。
 
 ## 配置语义
 | 配置项 | 默认 / 取值含义 | 改动后的行为后果 |
