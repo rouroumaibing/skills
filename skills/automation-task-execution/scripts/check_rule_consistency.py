@@ -103,9 +103,10 @@ RULES: List[Rule] = [
     ),
     Rule(
         name="九对账清单",
-        pattern=r"断言[、+\s]*代码模式[、+\s]*资源池姿态[、+\s]*TODO\s*清零[、+\s]*写死值清零[、+\s]*门控改动标注[、+\s]*不可逆操作护栏作账[、+\s]*依赖声明对账[、+\s]*质量门对账",
-        docs=("SKILL.md", "templates/execution-plan.md", "references/prompt-templates.md"),
-        note="完成判据对账扩为九项：断言、代码模式、资源池姿态、TODO 清零、写死值清零、门控改动标注、"
+        pattern=r"断言[、+\s]*代码模式[、+\s]*资源池姿态[、+\s]*TODO\s*/\s*占位符清零[、+\s]*写死值清零[、+\s]*门控改动标注[、+\s]*不可逆操作护栏作账[、+\s]*依赖声明对账[、+\s]*质量门对账",
+        docs=("SKILL.md", "templates/execution-plan.md", "references/prompt-templates.md",
+              "references/reconciliation.md"),
+        note="完成判据对账扩为九项：断言、代码模式、资源池姿态、TODO / 占位符清零、写死值清零、门控改动标注、"
              "不可逆操作护栏作账、依赖声明对账、质量门对账；枚举顺序与措辞三处必须一致，漏一项就回到只看退出码的老路",
     ),
     Rule(
@@ -158,6 +159,33 @@ RULES: List[Rule] = [
              "三处措辞逐字一致，漏一处就等于该能力没有交付入口",
         unique=True,
     ),
+    Rule(
+        name="护栏拒绝先于失败归因",
+        pattern=r"护栏 / 权限拒绝先于失败归因",
+        docs=("SKILL.md", "references/failure-triage.md"),
+        note="护栏 / 权限拒绝是策略信号不是失败信号，不得进入常规失败归因、"
+             "不得重试原命令或无差别等效绕过；两处措辞保持一致",
+    ),
+    Rule(
+        name="失败信号可信性先于失败归因",
+        pattern=r"失败信号可信性先于失败归因（通道归因）",
+        docs=("SKILL.md", "references/failure-triage.md"),
+        note="执行通道是比校验器更上游的乘数项；矛盾失败信号第一时刻换通道，"
+             "不等重试计数耗尽",
+    ),
+    Rule(
+        name="判定信号完整性",
+        pattern=r"gate / 判定链上的命令\*\*禁止尾接展示管道\*\*",
+        docs=("SKILL.md", "references/failure-triage.md"),
+        note="无 pipefail 时管道退出码 = 最后一元素退出码；判定与展示分离",
+    ),
+    Rule(
+        name="空信号仪器校准探针",
+        pattern=r"先用一个\*\*已知必然发生的同类操作\*\*做仪器校准探针",
+        docs=("SKILL.md", "references/failure-triage.md"),
+        note="验证工具产出空 / 无信号结果时先校准仪器再归因；"
+             "无读数换等价观测手段，不按代码失败排查",
+    ),
 ]
 
 # Wordings that must not appear anywhere. These are superseded phrasings
@@ -175,6 +203,8 @@ FORBIDDEN: List[Tuple[str, str]] = [
      "对账清单已扩为九项（九对账），残留「六对账」字样说明该处未同步更新"),
     ("八对账",
      "对账清单已扩为九项（九对账），残留「八对账」字样说明该处未同步更新"),
+    ("TODO 清零",
+     "对账第 4 项已扩为「TODO / 占位符清零」，残留旧名说明该处未同步更新"),
 ]
 
 
