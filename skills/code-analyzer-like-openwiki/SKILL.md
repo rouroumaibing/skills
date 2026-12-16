@@ -2,7 +2,7 @@
 name: code-analyzer-like-openwiki
 description: "触发词：分析代码库、生成技术文档、梳理架构、画架构图、新人上手、onboarding、第一篇PR、技术教程、了解项目、代码库百科、架构图、依赖关系图、feature story、新人怎么上手这个项目。用户想理解或上手一个代码库时使用（即使没明说「生成文档」）：系统性分析并产出含 Mermaid 图表、依赖关系图、feature story 的开放式技术 Wiki，支持 onboarding 模式生成新人教程（本地搭建、第一篇 PR、排障）；只读不改，只产出分析文档与架构图，不修改代码。"
 metadata:
-  version: "4"
+  version: "5"
 ---
 
 # OpenWiki Codebase Analyzer — 代码库分析 → 技术 Wiki 生成
@@ -110,155 +110,15 @@ metadata:
 #### Step 2: 生成 Docsify 站点文件
 在输出目录 `<项目根>/docs/wiki/<YYYYMMDD-wiki>/` 下生成 3 个文件：
 
-**`index.html`** — Docsify 入口（含 Mermaid 渲染 + 代码高亮 + 全文搜索）：
+三个文件角色与关键约束：
 
-```html
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <title>OpenWiki Architecture Docs</title>
-  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@latest/lib/themes/vue.css">
-</head>
-<body>
-  <div id="app"></div>
-  <script>
-    window.$docsify = {
-      name: 'OpenWiki',
-      repo: '',
-      homepage: 'README.md',
-      loadSidebar: true,
-      subMaxLevel: 3,
-      search: { placeholder: '搜索文档...' }
-    };
-  </script>
-  <script src="https://cdn.jsdelivr.net/npm/docsify@latest/lib/docsify.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/docsify@latest/lib/plugins/search.min.js"></script>
-  <script type="module">
-    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@latest/dist/mermaid.esm.mjs';
-    mermaid.initialize({ startOnLoad: true });
-    window.mermaid = mermaid;
-  </script>
-  <script src="https://cdn.jsdelivr.net/npm/docsify-mermaid@latest/dist/docsify-mermaid.js"></script>
+- **`index.html`** — Docsify 入口：Mermaid 渲染 + 代码高亮 + 全文搜索 + 右上角「⟳ 重新生成」按钮（调本地 `wiki_server.py` 的 `/refresh` 端点刷新依赖）
+- **`_sidebar.md`** — 导航侧边栏，模式感知：`reference` 按类型分组（概览/架构/链路/API）；`onboarding` 按阅读顺序编排（00–07 教程轨道在前 + 深入参考分组在后）
+- **`README.md`** — 聚合首页：各 `.md` 内容**物理拼接**（Docsify 不支持 include 语法，禁止用 `[include: x.md]` 占位直接交付）；onboarding 模式教程轨道拼在前，保证首页即教程序章
 
-  <!-- 右上角「重新生成」按钮：调用本地 wiki_server.py 的 /refresh 端点刷新依赖 -->
-  <button id="wiki-refresh-btn" style="position:fixed;top:12px;right:12px;z-index:9999;padding:6px 12px;border:1px solid #4a90d9;border-radius:6px;background:#fff;color:#4a90d9;cursor:pointer;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.15)">⟳ 重新生成</button>
-  <span id="wiki-toast" style="position:fixed;top:14px;right:120px;z-index:9999;font-size:13px;color:#333"></span>
-  <script>
-    (function () {
-      var btn = document.getElementById('wiki-refresh-btn');
-      var toast = document.getElementById('wiki-toast');
-      if (!btn) return;
-      btn.onclick = function () {
-        btn.disabled = true; btn.textContent = '刷新中…';
-        fetch('/refresh').then(function (r) { return r.json(); }).then(function (j) {
-          toast.textContent = (j.status === 'pass')
-            ? '✅ 已更新为最新'
-            : '⚠️ ' + (j.message || j.status);
-        }).catch(function (e) {
-          toast.textContent = '❌ 刷新失败: ' + e.message;
-        }).then(function () {
-          btn.disabled = false; btn.textContent = '⟳ 重新生成';
-          setTimeout(function () { toast.textContent = ''; }, 5000);
-        });
-      };
-    })();
-  </script>
-</body>
-</html>
-```
+三个文件的完整模板（index.html 全文、两种模式的 sidebar 与 README 骨架、预览卡片文案）见 [references/preview-site.md](references/preview-site.md)。
 
-> **Runtime Dependencies (`@latest` + 安全网)** — 本 skill 有意使用 `@latest`（当前解析：docsify 5.1.0 / mermaid 12.2.0 / docsify-mermaid 2.0.1），使生成的 Wiki 始终拉取各库最新版本，零版本维护。
->
-> 安全网：同目录的 `wiki_refresh.py` 每次刷新都会重新解析 `@latest` 并做**资产级健康检验**（CDN 可达 + 含预期全局符号）；若 `@latest` 资产不可用，自动**回退到上次已知可用版本**（首次无历史时种子为 `4.13.1` / `10.9.8` / `2.0.1`），保证 Wiki 永远可看。
->
-> 诚实边界：资产级检验无法在没有无头浏览器时验证「新大版本是否破坏模板 API」。当 docsify / mermaid 发布破坏性大版本时，`index.html` 模板（如 `window.$docsify` 配置、`search` 插件路径、`mermaid.initialize`）可能失效——此时安全网会检测到并回退，但 Wiki 不会自动适配新大版本，需人工更新模板。升级前务必实际打开页面确认侧边栏 / 搜索 / 至少一个 Mermaid 图正常渲染。
-
-**`_sidebar.md`** — 自动生成的导航侧边栏（根据实际生成的文档编排）：
-
-- **`reference` 模式**（按类型分组）：
-
-```markdown
-* **概览 (Overview)**
-  * [项目概览与技术栈](overview.md)
-
-* **系统架构 (Architecture)**
-  * [架构设计与分层](architecture.md)
-  * [领域模型与实体关系](domain-models.md)
-
-* **业务链路 (Workflows & Stories)**
-  * [核心工作流](workflows.md)
-  * [Feature Stories](stories.md)
-
-* **API 参考 (API Reference)**
-  * [模块定义与源码索引](api-reference.md)
-```
-
-- **`onboarding` 模式**（按阅读顺序，含 00–07 教程轨道 + reference 文档作为深入参考）：
-
-```markdown
-* **新人上手教程（建议按顺序读）**
-  * [00 · 序言：你能做到什么](00-preface.md)
-  * [01 · 核心心智模型](01-mental-models.md)
-  * [02 · 跨语言概念 primer](02-concept-primers.md)
-  * [03 · 本地起环境](03-local-setup.md)
-  * [04 · 该先读哪 5 个文件](04-reading-path.md)
-  * [05 · 你的第一个 PR](05-first-pr.md)
-  * [06 · 排障与雷区](06-troubleshooting.md)
-  * [07 · 模块归属与去哪问](07-whos-who.md)
-
-* **深入参考（按需查阅）**
-  * [项目概览与技术栈](overview.md)
-  * [架构设计与分层](architecture.md)
-  * [领域模型与实体关系](domain-models.md)
-  * [核心工作流](workflows.md)
-  * [Feature Stories](stories.md)
-  * [模块定义与源码索引](api-reference.md)
-```
-
-**`README.md`** — 聚合首页，按顺序引入各文档章节：
-
-- **`reference` 模式**：
-
-```markdown
-# OpenWiki — [项目名]
-
-> 自动生成于 YYYY-MM-DD | 源码溯源技术 Wiki
-
-[include: overview.md]
-[include: architecture.md]
-[include: domain-models.md]
-[include: workflows.md]
-[include: stories.md]
-[include: api-reference.md]
-```
-
-- **`onboarding` 模式**（教程轨道在前，深入参考在后）：
-
-```markdown
-# OpenWiki — [项目名] · 新人上手教程
-
-> 自动生成于 YYYY-MM-DD | onboarding 模式 | 纯新手按顺序读到 [07 · 模块归属与去哪问] 即可动手
-
-[include: 00-preface.md]
-[include: 01-mental-models.md]
-[include: 02-concept-primers.md]
-[include: 03-local-setup.md]
-[include: 04-reading-path.md]
-[include: 05-first-pr.md]
-[include: 06-troubleshooting.md]
-[include: 07-whos-who.md]
-[include: overview.md]
-[include: architecture.md]
-[include: domain-models.md]
-[include: workflows.md]
-[include: stories.md]
-[include: api-reference.md]
-```
-
-> 实际生成时将各 `.md` 文件内容拼接至 `README.md`（Docsify 不支持 include 语法，需物理拼接）。onboarding 模式请按上方顺序拼接，保证 README 首页即为教程序章。
+> **Runtime Dependencies（`@latest` + 安全网）**：模板有意使用 `@latest`（当前解析：docsify 5.1.0 / mermaid 12.2.0 / docsify-mermaid 2.0.1），零版本维护。安全网：`wiki_refresh.py` 每次刷新重新解析 `@latest` 并做**资产级健康检验**（CDN 可达 + 含预期全局符号），不可用时自动**回退到上次已知可用版本**（首次无历史时种子 `4.13.1` / `10.9.8` / `2.0.1`），保证 Wiki 永远可看。诚实边界：无头浏览器缺失时无法验证「新大版本是否破坏模板 API」——docsify / mermaid 发破坏性大版本时安全网会回退，但 Wiki 不会自动适配，需人工更新模板；升级前务必实际打开页面确认侧边栏 / 搜索 / 至少一个 Mermaid 图正常渲染。
 
 #### Step 3: 启动本地预览服务（含 /refresh 刷新端点）
 将本 skill 的 `scripts/wiki_server.py` 与 `scripts/wiki_refresh.py` 复制到输出目录，并运行服务器（纯标准库，全平台通用）：
@@ -273,20 +133,7 @@ python wiki_server.py 8000    # Windows
 > 该服务器在静态托管 Wiki 的同时提供 `GET /refresh` 端点，供浏览器右上角「重新生成」按钮调用：重新解析 `@latest`、做资产级健康检验、必要时回退到已知可用版本。
 
 #### Step 4: 输出预览卡片
-在 Skill 回复结尾输出：
-
-```
-OpenWiki 文档已成功生成并启动本地预览！
-
-本地查看交互式 Wiki 网页：
-1. 终端切换到文档目录: cd docs/wiki/<YYYYMMDD-wiki>/
-2. 启动服务: python3 wiki_server.py 8000
-3. 浏览器访问: http://localhost:8000
-   （支持 Mermaid 架构图渲染、侧边栏导航、全文搜索）
-4. 右上角「⟳ 重新生成」按钮：一键刷新依赖到 @latest（资产异常时自动回退）
-```
-
-> `onboarding` 模式额外提示：建议从 `00-preface.md` 开始按顺序阅读；若只想查架构细节，用侧边栏「深入参考」分组。
+在 Skill 回复结尾输出预览卡片（文档路径 / 启动命令 / 访问地址 / 「⟳ 重新生成」按钮说明），文案模板见 [references/preview-site.md](references/preview-site.md)；`onboarding` 模式额外提示从 `00-preface.md` 开始按顺序阅读、查架构细节用侧边栏「深入参考」分组。
 
 ## Output Location
 
@@ -299,31 +146,7 @@ OpenWiki 文档已成功生成并启动本地预览！
 - **目录名格式**：`<time(xxxxxxxx)-wiki>`，其中 `xxxxxxxx` 为当前日期的 8 位数字（年月日）。
 - **示例**：`docs/wiki/20260730-wiki/`
 - **多次生成**：同一天多次分析覆盖同一目录；不同日期生成各自独立目录。
-- **目录结构**（`onboarding` 模式，在 reference 的 6 篇基础上追加 00–07）：
-
-```
-docs/wiki/20260730-wiki/
-├── 00-preface.md           # [onboarding] 序言：受众与终态目标
-├── 01-mental-models.md     # [onboarding] 核心心智模型（溯源 ADR/设计文档）
-├── 02-concept-primers.md   # [onboarding] 跨语言概念 primer
-├── 03-local-setup.md       # [onboarding] 本地起环境（逐步 + 验证）
-├── 04-reading-path.md      # [onboarding] 新人先读哪 5 个文件
-├── 05-first-pr.md          # [onboarding] 第一个 PR 走查 + gate
-├── 06-troubleshooting.md   # [onboarding] 排障与雷区
-├── 07-whos-who.md          # [onboarding] 模块归属与去哪问
-├── overview.md             # Overview & Getting Started
-├── architecture.md         # System Architecture（含全局架构图）
-├── domain-models.md        # Domain Models & Core Concepts（含 ER 图）
-├── workflows.md            # Key Workflows & Call Chains（含时序图）
-├── stories.md              # Feature Stories（含异步链路时序图）
-├── api-reference.md        # API & Module Reference（含源码索引）
-├── index.html              # Docsify 入口（Phase 4 默认生成，含「重新生成」按钮）
-├── _sidebar.md             # Wiki 导航侧边栏（模式感知：分组 / 阅读顺序）
-├── wiki_server.py          # 本地预览服务器 + /refresh 端点（从本 skill 复制）
-└── wiki_refresh.py         # 依赖刷新 + 健康检验 + 回退（从本 skill 复制）
-```
-
-> 若项目根目录下 `docs/wiki/` 不存在，自动创建。
+- **目录结构**（`onboarding` 模式在 reference 的 6 篇基础上追加 00–07，另有 index.html / _sidebar.md / wiki_server.py / wiki_refresh.py）：完整目录树见 [references/preview-site.md](references/preview-site.md)；项目根下 `docs/wiki/` 不存在时自动创建。
 
 ## Wiki Output Schema
 
@@ -350,47 +173,11 @@ docs/wiki/20260730-wiki/
 
 ### Onboarding Track Schema（`onboarding` 模式，按阅读顺序产出 00–07）
 
-每篇文档除通用「严禁凭空构想、附 `file:line`」约束外，另有专用要求：
-
-- **00-preface**：明确受众（纯新手、不限语言）、读完可达成的 3 个终态（起环境 / 第一个 PR / 解决一类问题）、阅读顺序与文档使用约定。
-- **01-mental-models**：列出 4–6 个最关键心智模型，每条来自 ADR 或设计文档，附 `file:line`；解释"为什么这样设计"而非"是什么"。
-- **02-concept-primers**：对 Go modules / Vue3 SPA / K8s-Kind / Gin-GORM / Keycloak 各写一段"是什么 + 在本项目干嘛 + 新手注意点"，不得假设读者懂该语言。
-- **03-local-setup**：逐步操作，每步「命令 → 预期结果 → 验证命令」三段式；末尾给本地访问地址 + 冒烟清单。所有命令须通过 Phase 3b 自验证。
-- **04-reading-path**：给出 5 个具体文件 + 顺序 + 每个为什么读，附 `file:line`。
-- **05-first-pr**：一个低风险真实首任务，完整步骤 + 验证 gate（`go build/vet/test` 或 `pnpm build/test` 依仓而定）。
-- **06-troubleshooting**：3–8 条真实雷区，每条「现象 → 原因 → 解决 → `file:line`」。
-- **07-whos-who**：子系统/模块归属与"去哪问"，可引用设计文档 owner / 决策记录。
+每篇文档除通用「严禁凭空构想、附 `file:line`」约束外另有专用要求（00 终态声明 / 01 溯源 ADR / 02 不假设语言 / 03 三段式 / 04 五文件 / 05 低风险首任务 / 06 现象→原因→解决 / 07 归属与去哪问），逐篇细则见 [references/wiki-schema.md](references/wiki-schema.md)。
 
 ## Feature Story Document Schema
 
-每个生成的 Feature Story 遵循以下结构：
-
-```markdown
-### Feature Story: [功能名称]
-
-> **Story ID:** STORY-XXX-001
-> **Core Entry:** `src/controllers/xxx.controller.ts -> handleXxx()`
-> **Affected Subsystems:** `ServiceA`, `ServiceB`, `MQ`, `ServiceC`
-
-#### 1. 业务场景描述 (Business Context)
-- **Actor:** 触发该流程的角色（如未登录用户 / Cron 任务）
-- **Goal:** 该流程要达成的终态业务目标
-- **Pre-conditions:** 触发该流程的前置条件
-
-#### 2. 核心执行时序图 (Feature Sequence Diagram)
-（Mermaid sequenceDiagram，异步链路须画出 Message Broker 节点，
- 标注 Publish 与 Consume；步骤表格标明 [MQ Produce] 与 [MQ Consume] 锚点）
-
-#### 3. 核心步骤与代码追踪 (Execution Trace)
-| 步骤 | 环节类型 | 业务逻辑说明 | 关键代码/函数 (文件+行号) | 影响数据/状态 |
-|------|----------|-------------|--------------------------|--------------|
-| Step 1 | HTTP API | 请求入参校验与鉴权 | `src/controllers/auth.ts:15` | - |
-| Step 2 | MQ Produce | 投递消息至消息队列 | `src/producers/event.ts:30` | Topic: `user-events` |
-| Step 3 | MQ Consume | 订阅消息并更新状态 | `src/consumers/notify.ts:45` | DB: `users` 表更新 |
-
-#### 4. 边界条件与异常处理 (Edge Cases & Errors)
-- **异常 A:** 处理说明及对应代码捕获位置（如 `src/errors/auth.ts:12`）。
-```
+每个生成的 Feature Story 遵循固定结构：`Story ID / Core Entry / Affected Subsystems` 头部 + 四节——① 业务场景（Actor / Goal / Pre-conditions）；② 核心执行时序图（异步链路须画 Message Broker 节点，标 Publish/Consume，步骤表标 `[MQ Produce]` / `[MQ Consume]` 锚点）；③ 核心步骤与代码追踪表（步骤 / 环节类型 / 业务逻辑 / 关键代码文件+行号 / 影响数据）；④ 边界条件与异常处理（附捕获位置 `file:line`）——完整文档模板见 [references/wiki-schema.md](references/wiki-schema.md)。
 
 ## Execution Constraints & Safeguards
 
