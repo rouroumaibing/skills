@@ -114,7 +114,7 @@ RULES: List[Rule] = [
         pattern=r"收集用例[、，][^。\n]{0,40}编译[^。\n]{0,40}变量引用核对[^。\n]{0,40}登录态前置检查",
         docs=("SKILL.md", "references/failure-triage.md", "references/prompt-templates.md"),
         note="不可逆操作静态门的四件枚举，顺序与措辞三处必须一致；"
-             "完整核对表在 SKILL.md，failure-triage 与提示词为简版引用",
+             "完整核对表在 failure-triage.md，SKILL.md 与提示词为枚举引用",
     ),
     Rule(
         name="骨架示意不得照抄",
@@ -185,6 +185,21 @@ RULES: List[Rule] = [
         docs=("SKILL.md", "references/failure-triage.md"),
         note="验证工具产出空 / 无信号结果时先校准仪器再归因；"
              "无读数换等价观测手段，不按代码失败排查",
+    ),
+    Rule(
+        name="加载自检",
+        pattern=r"协议未完整加载",
+        docs=("SKILL.md",),
+        note="加载自检（第一动作）防截断：被截断必须先 Read 全文否则停止执行；"
+             "删掉自检 = 回到「开着环跑协议自身」",
+        unique=True,
+    ),
+    Rule(
+        name="提交自查表外置",
+        pattern=r"references/submission-checklist\.md",
+        docs=("SKILL.md",),
+        note="完整自查表（37 项）外置为引用文件，SKILL.md 只保留核心十项；"
+             "删除指针会让完整清单静默失效",
     ),
     Rule(
         name="铁律标题",
