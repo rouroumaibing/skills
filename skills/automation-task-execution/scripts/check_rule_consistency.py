@@ -133,7 +133,7 @@ RULES: List[Rule] = [
     Rule(
         name="验收层次不得降档",
         pattern=r"不得把验收从「结果是否正确」降到「关键字出现过 / 命令跑过 / 退出码为 0」",
-        note="与铁律 4 同源：把验收降到关键字/退出码在 dry-run 下不产生失败信号；"
+        note="与铁律·断言强度守恒同源：把验收降到关键字/退出码在 dry-run 下不产生失败信号；"
              "三份文档须逐字一致，缺一份或改写措辞都算漂移",
         unique=True,
     ),
@@ -186,6 +186,14 @@ RULES: List[Rule] = [
         note="验证工具产出空 / 无信号结果时先校准仪器再归因；"
              "无读数换等价观测手段，不按代码失败排查",
     ),
+    Rule(
+        name="铁律标题",
+        pattern=r"## 铁律\n",
+        docs=("SKILL.md",),
+        note="铁律标题去计数化，交叉引用按名称锚点（铁律·断言强度守恒 / 铁律·方案确认门等）；"
+             "残留「五条 / 六条铁律」计数标题会被 FORBIDDEN 拦截",
+        unique=True,
+    ),
 ]
 
 # Wordings that must not appear anywhere. These are superseded phrasings
@@ -205,6 +213,8 @@ FORBIDDEN: List[Tuple[str, str]] = [
      "对账清单已扩为九项（九对账），残留「八对账」字样说明该处未同步更新"),
     ("TODO 清零",
      "对账第 4 项已扩为「TODO / 占位符清零」，残留旧名说明该处未同步更新"),
+    ("五条铁律",
+     "铁律标题已去计数、交叉引用改名称锚点，残留计数标题说明该处未同步"),
 ]
 
 
