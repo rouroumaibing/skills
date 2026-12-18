@@ -47,7 +47,8 @@ gh pr comment {N} --repo {owner}/{repo} --body "⚠️ Logical Review Verdict: R
 gh pr diff {N} --repo {owner}/{repo}
 
 # 逐条确认 P1/P2 意见:
-#   已修复 → 在 MR comment reply "✅ 已确认"
+#   已修复且修在根因 → 在 MR comment reply "✅ 已确认"
+#   只消症状未动根因 (SYMPTOM_PATCHED) → reply "❌ 症状已消，根因未处理: {根因}" + 回 Step 1 补提交
 #   未修复 → reply "❌ 仍未解决" + 回 Step 1 补提交
 #   新问题 → 新增意见 + 回 Step 1
 ```

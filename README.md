@@ -10,7 +10,7 @@ All skills in this repository. Click links for full documentation.
 
 | Skill | 功能说明 | 触发词 |
 |---|---|---|
-| [`multi-agent-github-mr-review`](skills/multi-agent-github-mr-review/SKILL.md) | 双 agent 对抗式代码审查，产出行级 DiffNote 并阻塞合入直到闭环 | `@某agent+MR链接` `GitHub MR 检视` `PR review` `本地生成代码后自检` `提交前代码审查` |
+| [`multi-agent-github-mr-review`](skills/multi-agent-github-mr-review/SKILL.md) | 双 agent 对抗式代码审查，产出行级 DiffNote 并阻塞合入直到闭环；内嵌根因/意图/二阶影响/最强反对者等深度质疑点 | `@某agent+MR链接` `GitHub MR 检视` `PR review` `本地生成代码后自检` `提交前代码审查` `第一性原理审查` `根因审查` `方案推演` |
 | [`code-analyzer-like-openwiki`](skills/code-analyzer-like-openwiki/SKILL.md) | 分析代码库生成含 Mermaid 图表的开放式技术 Wiki（reference + onboarding 双模式），只读不改 | `分析代码库` `生成技术文档` `梳理架构` `画架构图` `新人上手` `onboarding` `第一篇PR` `技术教程` `了解项目` `代码库百科` `架构图` `依赖关系图` `feature story` `新人怎么上手这个项目` |
 | [`project-to-interview-experiences`](skills/project-to-interview-experiences/SKILL.md) | 将项目源码转化为可口述、防砸盘、带量化数据的面试备战讲稿 | `项目转面试` `面试备战` `面试讲稿` `面试经验` |
 | [`jd-hunting`](skills/jd-hunting/SKILL.md) | 求职全流程辅助：简历解析→岗位推荐→适配评分→定制简历与面试问答 | `找工作` `求职` `投递简历` `简历定制` `面试准备` |

@@ -83,6 +83,8 @@ ID: {trigger_thread_id}
    b. 变更范围: 每个文件的 +/- 行数、变更区域
    c. 依赖关系: 改了 X 影响谁（grep import/require 引用）
    d. 上下文: MR body / 关联 issue / commit messages / base branch
+   e. 意图核对 (Q2): MR 声称解决的问题 vs 代码实际行为——作者是否把症状
+      当原因、把手段当目标；存在更值得解决的问题时记入 intent_check
 
 4. 输出检视上下文包:
    {
@@ -90,7 +92,13 @@ ID: {trigger_thread_id}
      "files": [{ "path": "...", "status": "modified", "additions": 10, "deletions": 5 }],
      "diff": "full diff text",
      "dependencies": { "src/foo.ts": ["src/bar.ts", "src/baz.ts"] },
-     "context": { "body": "...", "commits": [...], "issue": "..." }
+     "context": { "body": "...", "commits": [...], "issue": "..." },
+     "intent_check": {
+       "declared": "MR 声称解决的问题",
+       "actual": "代码实际做的事",
+       "divergence": "none | symptom-as-cause | means-as-goal | better-problem-exists",
+       "note": "偏差说明；none 时留空"
+     }
    }
 ```
 
@@ -110,6 +118,12 @@ ID: {trigger_thread_id}
 | **并发与事务** | 死锁 / 分布式事务（Saga/TCC）/ 乐观锁 vs 悲观锁 / 竞态条件 / 事务边界与回滚 |
 | **可观测与回滚** | 结构化日志 / 指标 / 分布式 trace / 状态变更代码的可回滚性与数据恢复方案 |
 | **测试审查** | 是否有单测 / 边界用例 / 异常用例；测试是否真断言关键行为（防止"假测试"） |
+| **影响推演 (Q3)** | 触发条件满足时（文件数 > 20 或 +/- > 2000，或触及公共接口 / 数据模型 / 配置 schema / 权限语义）：对其他模块的耦合变化 / 对用户行为的诱导 / 系统复杂度与长期维护成本的二阶、三阶影响 |
+| **认知成本 (Q6)** | MR 新增的命名 / 抽象层次 / 职责边界：零上下文强工程师是否需要大量隐性上下文才能理解、命名与行为是否相符、是否过度抽象；历史遗留只记 OBSERVATION |
+
+> Q1 根本质疑贯穿每条意见：suggestion 必须指向根因（追问到语言语义 / 协议约束 / 数据不变量 / 业务规则），不接受在症状处打补丁的建议。
+> Q4 跨领域参照只在方案选型类 MR（新抽象 / 新依赖 / 新协议 / 新存储模型）触发，输出 P3 观察项并附可验证参照；未发现写"未发现更优参照"。
+> 触发条件与停机输出细则见 [core-knowledge.md](core-knowledge.md)「深度质疑点」。
 
 ### 逐文件审查流程
 
@@ -142,6 +156,7 @@ END FOR
       "category": "correctness",
       "description": "边界条件未处理：空数组时 reduce 抛异常",
       "evidence": "输入 [] → TypeError: Reduce of empty array with no initial value",
+      "root_cause": "追问链: reduce 无初始值 ← 调用方契约未定义空输入行为 ← 上游允许空列表",
       "suggestion": "加空数组 guard: if (arr.length === 0) return default;"
     }
   ]
@@ -191,6 +206,13 @@ END FOR
       "evidence": "推翻: 该函数已有上层 guard 在 line 20 拦截空数组",
       "final_level": null
     }
+  ],
+  "adversarial_notes": [
+    {
+      "target": "A 的根因认定: O1 根因是调用方契约缺失",
+      "attempted_refutation": "反例 / 边界 / 被忽略调用方的检索记录",
+      "result": "未被推翻 | 推翻 → 新意见 O4 | 更优解 → 新意见 O5"
+    }
   ]
 }
 ```
@@ -199,6 +221,24 @@ END FOR
 
 - 零推翻 + 零降级 + 零升级 = **验证没做**（走过场）
 - B 必须至少对 1 条意见提出质疑（即使最终 CONFIRM，也要独立验证后确认）
+
+### 反向审视（Q5 最强反对者）
+
+逐条质疑只覆盖"A 报了什么"；反向审视覆盖"A 的结论整体是否站得住"，并补查 A 的漏报。
+
+```
+1. 假设 A 的方案级结论（架构判断 / 取舍 / 根因认定）是错误的
+2. 站在最强反对者角度找推翻证据: 反例 / 边界情况 / 被忽略的调用方 /
+   与 intent_check 的矛盾
+3. 重新评估:
+   - 找到推翻证据 → 升级为意见，附证据进 Phase 5 辩论
+   - 找到更优解 → 作为新意见提出（级别按收益定，通常 P3）
+   - 找不到推翻证据 → 明确写"X 未被推翻"（X = 具体结论），停止怀疑
+4. 漏报复核: A 未报但 intent_check 显示的意图偏差 (Q2)、触发条件下缺失的
+   影响推演 (Q3) → B 补提
+```
+
+> "未被推翻"是停机输出，防止无限怀疑；验证报告里没有任何 `adversarial_notes` 条目 = 反向审视没做。
 
 ---
 
@@ -382,7 +422,9 @@ fi
    FOR each opinion in 最终意见集 where level in [P1, P2]:
      a. 读对应文件最新代码
      b. 判定:
-        - RESOLVED: 已正确修改 → 标记 resolved
+        - RESOLVED: 已正确修改，且修在根因 (Q1) → 标记 resolved
+        - SYMPTOM_PATCHED: 症状消失但根因未处理（如 try/catch 吞异常、
+          特判绕过而不修正逻辑）→ 同 UNRESOLVED 处理，回复须指出根因所在
         - UNRESOLVED: 未修改 / 修改不正确 → 保留意见
         - NEW_ISSUE: 修改引入新问题 → 新增意见
      c. 在 MR comment 回复验证结果:
@@ -393,7 +435,7 @@ fi
 
 3. 判定:
    - 全部 RESOLVED 且无 NEW_ISSUE → 进 Phase 10
-   - 有 UNRESOLVED 或 NEW_ISSUE → 回 Phase 6 补提交 + 通知作者
+   - 有 SYMPTOM_PATCHED / UNRESOLVED 或 NEW_ISSUE → 回 Phase 6 补提交 + 通知作者
 ```
 
 ---

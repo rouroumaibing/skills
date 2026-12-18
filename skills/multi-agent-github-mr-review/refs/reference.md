@@ -36,6 +36,10 @@
 | 不检查 rebase 状态 | behind main 的 PR merge 后丢失 commit | Phase 2 检查 `gh pr view --json headRefOid` + base branch sync 状态 |
 | 不验证 AC 清单 | 门禁项遗漏，未达标就 approve | Phase 4 逐项检查 AC-G9/AC-G28 等 gate |
 | 跨家族 review 不识别 family | 同 family 互审，AC-G9 失效 | Phase 4 识别作者 family，确认验证 agent B 不同 family |
+| 修复只消症状就判 RESOLVED | 根因遗留，同类 bug 换个入口复发 | Phase 9 判 `SYMPTOM_PATCHED`，回复指出根因，回 Phase 6 |
+| 小 MR 也强制推演二阶影响 / 跨领域参照 | 检视拖成架构评审，意见集充斥空泛"可能影响" | Q3 / Q4 按触发条件执行；未触发写"未触发"，不硬凑 |
+| 最强反对者只怀疑不停机 | 无限怀疑循环，辩论无终局 | 找不到推翻证据必须输出"X 未被推翻"（Phase 4 反向审视） |
+| 借 MR 之名要求作者重构历史遗留 | 阻塞合入、作者抵触 | Q6 只审 MR delta；历史遗留记 `OBSERVATION` 不阻塞 |
 
 ## 和其他 skill 的区别
 

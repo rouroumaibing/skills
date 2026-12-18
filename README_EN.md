@@ -8,7 +8,7 @@ All skills in this repository. Click links for full documentation.
 
 | Skill | Description | Triggers |
 |---|---|---|
-| [`multi-agent-github-mr-review`](skills/multi-agent-github-mr-review/SKILL.md) | Adversarial dual-agent code review producing line-level DiffNotes, blocking merge until closure | `@某agent+MR链接` `GitHub MR 检视` `PR review` `本地生成代码后自检` `提交前代码审查` |
+| [`multi-agent-github-mr-review`](skills/multi-agent-github-mr-review/SKILL.md) | Adversarial dual-agent code review producing line-level DiffNotes, blocking merge until closure, with built-in first-principles challenge points (root cause / intent / second-order impact / strongest opponent) | `@某agent+MR链接` `GitHub MR 检视` `PR review` `本地生成代码后自检` `提交前代码审查` `第一性原理审查` `根因审查` `方案推演` |
 | [`code-analyzer-like-openwiki`](skills/code-analyzer-like-openwiki/SKILL.md) | Analyzes a codebase into an open technical Wiki with Mermaid diagrams (reference + onboarding modes); read-only | `分析代码库` `生成技术文档` `梳理架构` `画架构图` `新人上手` `onboarding` `第一篇PR` `技术教程` `了解项目` `代码库百科` `架构图` `依赖关系图` `feature story` `新人怎么上手这个项目` |
 | [`project-to-interview-experiences`](skills/project-to-interview-experiences/SKILL.md) | Converts project source into an oral, defensive, quantified interview prep handbook | `项目转面试` `面试备战` `面试讲稿` `面试经验` |
 | [`jd-hunting`](skills/jd-hunting/SKILL.md) | Full-cycle job hunting: resume parsing, role suggestions, fit scoring, tailored resume and interview prep | `找工作` `求职` `投递简历` `简历定制` `面试准备` |
