@@ -31,7 +31,7 @@ step: 第三步 | 产出: 03-jobs-from-sites.md | 状态: 完成
 <!-- INDEX-HEAD
 step: 第八步 | 产出: 08-broad-application-list.md | 状态: 完成
 摘要: 海投清单 105 条，云原生 20 / SRE 18 / 运维开发 22 / AI Agent 15 / 架构师 10 / Go 后端 20
-地点过滤: 余杭区半径 15km，剔除 30 条
+地点过滤: {区/地标}半径 {R}km，剔除 {X} 条
 -->
 （正文）
 
