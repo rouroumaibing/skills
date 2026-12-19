@@ -163,7 +163,8 @@ python scripts/detect_change_narrative.py <文件或目录> [--json] [--repo-roo
 python scripts/detect_change_narrative.py <文件或目录> --diff [BASE]
 ```
 
-- 对代码文件：只在注释行里检查变更叙述禁词（自动识别 `//` `#` `--` `/* */` 及行尾注释）；Python 的模块 / 函数 docstring 按注释层对待（用 tokenizer 识别跨行字符串，单行字符串值不算）。**覆盖**：Go/TS/JS/Java/C 系（`//` 与 `/* */`）、Python/Shell/YAML/Makefile（`#`）、SQL（`--`）、Vue 的 `<script>` 块（`//` 与 `/* */`）。
+- 对代码文件：只在注释行里检查变更叙述禁词（自动识别 `//` `#` `--` `/* */` 及行尾注释）。**覆盖**：Go/TS/JS/Java/C 系（`//` 与 `/* */`）、Python/Shell/YAML/Makefile（`#`）、SQL（`--`）、Vue 的 `<script>` 块（`//` 与 `/* */`）。
+- **Python 走 tokenizer，其他语言走行级提取**：Python 的注释和 docstring 用标准库 `tokenize` 识别——字符串里的 `#` 不当注释开头，`W = "a # b"  # 说明` 报出的是完整的「说明」而不是从字符串里的 `#` 截断的后半截；模块 / 函数 docstring 按注释层对待（单行字符串值不算 docstring）。语法错误的文件 tokenize 失败，回退到行级提取。**其他语言没有字符串感知**：`X = "# 说明"` 在 JS/Go/Shell 里会把 `# 说明` 当注释报出，真注释若在含 `#` 的字符串之后会被截断——复核这类命中时先看原行。
 - **HTML/XML/Vue 覆盖（含原型 HTML）**：扫 `<!-- -->`、`<script>` 内 `//` 与 `/* */`、`<style>` 内 `/* */` 注释（禁词 + 日期标注召回）；另对 HTML 类文件**全文行**做 `[日期标注][正文]` 召回——正文文本 / JS 字符串里内嵌的日期（`已于 2026-11-11 对齐…`）也能浮出。原型示例数据里的假日期会命中，属召回层噪声，人工过滤。
 - **记录型文档豁免**：文件名带日期（`2026-11-19-xxx.md`）或落在 `log/` `audits/` `evidence/` `records/` 类目录的 Markdown，整篇跳过时间线 / 日期 / 禁词标记——它们本身就是合法历史载体。
 - **Makefile 按文件名匹配**（`Makefile`/`GNUmakefile`/`kbuild`，无扩展名也扫），不靠扩展名。

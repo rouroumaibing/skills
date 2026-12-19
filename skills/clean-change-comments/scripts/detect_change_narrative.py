@@ -361,26 +361,36 @@ def _strip_block(text: str) -> str:
     return "\n".join(out) if out else ""
 
 
-def _py_docstring_lines(lines: List[str]) -> List[Tuple[int, str]]:
-    """Yield (line_no, text) for every line inside a Python string literal.
+def _py_tokens(lines: List[str]):
+    """Tokenize Python source once and return ``(comment, docstring)`` line lists.
 
-    Uses the tokenizer, so a ``#`` or ``//`` inside a string is not mistaken
-    for a comment and a quote inside a comment does not open a string. Only
-    triple-quoted literals are kept: a docstring is the only multi-line string
-    a reader treats as documentation, and single-line strings are usually
-    values (a format, a regex) rather than prose. Prefix letters (r / b / f)
-    and the quote characters are stripped so the text matches comment text.
-    A file that does not tokenize yields nothing.
+    ``comment`` is every ``#`` comment with the marker stripped, and only real
+    comments: a ``#`` inside a string literal is a STRING token, not a COMMENT
+    token, so ``X = "# v1 新增"`` yields no comment and ``W = "a # b"  # note``
+    yields ``note`` in full instead of being cut at the ``#`` inside the string.
+    ``docstring`` is every line inside a multi-line string literal with prefix
+    letters and quotes stripped; single-line strings are values (a format, a
+    regex), not documentation. A file that does not tokenize returns ``None``
+    and the caller falls back to the line-based extractor.
+
+    The tokenizer is the only thing that knows where a string ends and a
+    comment begins; a regex over the line cannot, which is why this exists.
     """
     import io
     import token as _token
     import tokenize
-    out: List[Tuple[int, str]] = []
+    comments: List[Tuple[int, str]] = []
+    docs: List[Tuple[int, str]] = []
     try:
         toks = list(tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline))
     except (tokenize.TokenError, IndentationError, SyntaxError):
-        return out
+        return None
     for tok in toks:
+        if tok.type == _token.COMMENT:
+            body = tok.string[1:].strip()
+            if body:
+                comments.append((tok.start[0], body))
+            continue
         if tok.type != _token.STRING:
             continue
         s = tok.string
@@ -392,16 +402,17 @@ def _py_docstring_lines(lines: List[str]) -> List[Tuple[int, str]]:
         if not re.match(r"^[A-Za-z]{0,2}(\"\"\"|''')", s):
             continue
         start = tok.start[0]
-        for offset, raw in enumerate(s.splitlines()):
+        rows = s.splitlines()
+        for offset, raw in enumerate(rows):
             body = raw
             if offset == 0:
                 body = re.sub(r"^[A-Za-z]{0,2}(\"\"\"|''')", "", body)
-            if offset == len(s.splitlines()) - 1:
+            if offset == len(rows) - 1:
                 body = re.sub(r"(\"\"\"|''')\s*$", "", body)
             body = body.strip()
             if body:
-                out.append((start + offset, body))
-    return out
+                docs.append((start + offset, body))
+    return comments, docs
 
 
 def _comment_text(code_line: str, ext: str) -> str:
@@ -599,14 +610,18 @@ def scan_file(path: str, ext: str) -> List[Hit]:
     else:
         targets = [(i, _comment_text(line, ext)) for i, line in enumerate(lines, start=1)]
 
-    # Python docstrings are documentation inside the code, same layer as a
-    # ``#`` comment, so the error-level markers and the pointer check apply to
-    # them. The recall-level principle markers do not: describing a procedure
-    # is what a docstring is for, and [实现复述] would match on every one of
-    # them, burying the label.
+    # Python: the tokenizer separates real comments from '#' inside string
+    # literals, and docstrings (documentation inside the code, same layer as
+    # a '#' comment) from single-line string values. Docstrings get the
+    # error-level markers and the pointer check; the recall-level principle
+    # markers deliberately stay off them, because describing a procedure is
+    # what a docstring is for and [实现复述] would match on every one.
+    # A file that does not tokenize falls back to the line-based extractor.
     doc_targets: List[Tuple[int, str]] = []
     if ext == "py":
-        doc_targets = _py_docstring_lines(lines)
+        py = _py_tokens(lines)
+        if py is not None:
+            targets, doc_targets = py
 
     if ext not in MD_EXTS:
         for line_no, text in list(targets) + doc_targets:

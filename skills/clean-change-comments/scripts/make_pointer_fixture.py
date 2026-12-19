@@ -146,9 +146,10 @@ def build(dest):
       )
     w(repo, "internal/narr.md", "# N\n\n字段对齐 docs/schemas.md。\n原来是 X，之前用 Y。\n")
     w(repo, "charts/values.yaml", "# values\n# 原来是 X\n")
-    # Python: a docstring is documentation inside code, so error-level markers
-    # and pointers inside it are scanned; the recall-level principle markers
-    # are not (a procedure description is what a docstring is for).
+    # Python: the tokenizer separates real comments from '#' inside string
+    # literals, and docstrings (documentation inside the code) from one-line
+    # string values. Docstrings get error-level markers and pointer checks,
+    # not the recall-level principle markers.
     w(repo, "internal/tool.py",
       '"""Tool.\n'
       '\n'
@@ -157,8 +158,9 @@ def build(dest):
       'Procedure: 先解析再校验，然后落盘。\n'                   # recall label must NOT fire in docstring
       '"""\n'
       '# comment label（v13 补）。\n'                            # # comment iteration label -> error
-      'X = "# inside a string value v14 新增"\n'   # _comment_text not string-aware: pre-existing, not this change
-      'Y = "single-line string v15 新增"\n')       # not a docstring, no # -> silent
+      'X = "# inside a string value v14 新增"\n'                 # string value, not a comment -> silent
+      'Y = "single-line string v15 新增"\n'                       # not a docstring, no # -> silent
+      'W = "a # b"  # v16 新增 after a string containing #\n')    # real comment after '#' in a string -> full text
 
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "add")
