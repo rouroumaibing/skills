@@ -68,6 +68,18 @@
 
 ---
 
+## 已排除项 / Ruled Out
+
+> 排查过程中被对照观察否定的假设。记录它是为了防止后来者重走弯路——这些假设看起来都像根因，但已被证伪。
+> 已排除项是排查中**唯一不可再生**的信息：根因可以从代码重新推出来，「试过 X、不是它」不记下来就永久丢失。即使某假设看起来「显然不相关」，只要它曾进入过因果链，就应记录。
+
+| 假设 | 为什么看起来像根因 | 如何被否定 | 证据 |
+|---|---|---|---|
+| <假设一> | <高频错误 / 时间吻合 / 逻辑自洽……> | <对照观察：错误消失症状仍在 / 错误存在症状不出现 / 两者走不同执行路径> | <观察命令与输出位置> |
+| <假设二> | <……> | <……> | <……> |
+
+---
+
 ## 修复建议 / Remediation
 
 1. 【建议一】<临时规避 (workaround) / 永久修复 (fix)>
@@ -95,13 +107,16 @@
 
 > 每条都可直接粘贴执行；批量断言用 `python3 scripts/verify.py --file checks.yaml`，逐条输出 PASS/FAIL（全部 PASS 才收尾）。
 > 「结果」列由执行人回填：`PASS` / `FAIL`（FAIL 时按 env-debug.md 第三段回滚后重验，把回滚动作记入「修复执行记录」）。
+>
+> **验证必须双向**：每条验证除「期望变化（PASS 条件）」外，须声明「不应变化」——只验证目标值的检查是确认式验证，发现不了修过头的副作用。修复涉及共享变量、共用返回结构、同函数多调用点时，**必须附完整状态对照**（修复前后逐字段对比），不能只对比目标字段。
 
-| # | 验证命令（可粘贴执行） | 期望（PASS 条件） | 结果 |
-|---|---|---|---|
-| 1 | `python3 scripts/logs.py logs <component> --since 15m --grep "ERROR"` | 无新增 ERROR（或命中数为 0） | <PASS/FAIL> |
-| 2 | `python3 scripts/connect.py` | `BASTION_OK` + `KUBECTL_OK` | <PASS/FAIL> |
-| 3 | `python3 scripts/verify.py --file <checks.yaml>` | `status=VERIFY_PASS` | <PASS/FAIL> |
-| 4 | <回归验证 / 相邻版本 diff 验证，如 `git diff <tagA> <tagB> -- <file>`> | <……> | <PASS/FAIL> |
+| # | 验证命令（可粘贴执行） | 期望变化（PASS 条件） | 不应变化（回归断言） | 结果 |
+|---|---|---|---|---|
+| 1 | `python3 scripts/logs.py logs <component> --since 15m --grep "ERROR"` | 无新增 ERROR（或命中数为 0） | — | <PASS/FAIL> |
+| 2 | `python3 scripts/connect.py` | `BASTION_OK` + `KUBECTL_OK` | — | <PASS/FAIL> |
+| 3 | `python3 scripts/verify.py --file <checks.yaml>` | `status=VERIFY_PASS` | — | <PASS/FAIL> |
+| 4 | <目标字段的直接验证，如 `curl …/<endpoint>` 后读 `<字段>`> | <字段值变为 <期望值>> | <同一响应中其他字段保持修复前的值 / 格式> | <PASS/FAIL> |
+| 5 | <修复点复用共享变量 / 共用结构时：完整状态对照> | <只有目标字段变> | <相邻字段、其他调用点的入参 / 出参不变> | <PASS/FAIL> |
 
 ---
 

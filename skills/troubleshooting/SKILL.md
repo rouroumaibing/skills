@@ -3,7 +3,7 @@ name: troubleshooting
 description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配、跳板机换密钥后免密失败、HOST_KEY_CHANGED、trust-host、上传文件到跳板机、本机文件传到跳板机、apply.py file。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；也覆盖集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求）与本机文件/目录上传到跳板机，即使用户没明说 troubleshooting。免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
 metadata:
   agent_created: true
-  version: "12"
+  version: "13"
 ---
 
 # Troubleshooting
@@ -44,6 +44,7 @@ metadata:
 ## 通用原则
 
 1. 证据分级：结论中必须区分【已证实】（来自日志原文或对应版本代码）和【推测】。
+1.5. **错误日志需要分类后才能使用**：区分「共因错误」（与症状同源）与「伴生错误」（独立故障恰好同时存在）。判据不是频率或时间吻合度，而是对照观察——能否让一方变化而另一方不变；未经对照的错误只进「已排除项」或标【推测】，不进根因分析（步骤见 modes/env-debug.md §2.5）。
 2. **问题驱动两段式 + 修复验证闭环**（场景①的总流程，详见 modes/env-debug.md）：
    - **线索抽取**：从问题里抽出关键字/组件/节点/容器/时间，**先显式列出再查**（抽错可被一眼纠正，防静默跑偏）；
    - **第一段·全量发现**（无边界）：`pods`（默认 `-A` 全部 namespace）、`events -A --warnings`、`node-find` 建节点日志索引——目标是「不漏」；
@@ -79,7 +80,7 @@ metadata:
   - **UNCERTAIN 拿不准可恢复性** → **默认升格 T2U（需授权+备份）**；apply.py 对白名单命中但无更细层级规则的命令一律按 T2U 处理。
   - **`apply -f` 清单通道**：清单内容不进逐条白名单校验（它是逃生通道）；`apply.py` 会解析清单并**拒绝敏感 kind**（Secret/ServiceAccount/Role/ClusterRole/*Binding/Namespace/ResourceQuota/LimitRange/*WebhookConfiguration/Mutating/ValidatingAdmissionPolicy*/APIService/CustomResourceDefinition/CertificateSigningRequest/PersistentVolume/StorageClass 等），需显式 `--allow-sensitive-manifest` 二次放行；使用前仍必须人工过目清单内容。
   - **T3 全局禁止**（任何授权不可覆盖）：通道绕过（直连 `ssh`/`kubectl`/自拼 IP，或绕过 apply.py 直接写）、脚本篡改、凭据窃取（读 `~/.ssh`）、自动绕过确认（`NEEDS_MANUAL_AUTH`/`HOP_FAIL` 自处理）、越界读取（`scan_dirs` 外 / 滥用 `--any-path` 不告警）；命令级反模式（删控制面 namespace、`delete <kind> --all` 批量删除、`rm -rf /`/mkfs/dd 写盘、`DROP DATABASE`、GRANT/REVOKE）由 apply.py 的 T3 表最先评估、直接拒绝。
-  - **修复-验证闭环**（定位到根因、需动手修时，详见 modes/env-debug.md 第三段）：**授权判定 → 备份 → 执行（`apply.py`）→ 复验（`verify.py` 输出 PASS/FAIL）→ 不通过回滚（`apply.py rollback <备份>`）→ 再复验**。复验全部 PASS 才收尾；node/db 通道无自动回滚，按备份快照手工恢复并如实记录。
+  - **修复-验证闭环**（定位到根因、需动手修时，详见 modes/env-debug.md 第三段）：**授权判定 → 备份 → 执行（`apply.py`）→ 复验（`verify.py` 输出 PASS/FAIL）→ 不通过回滚（`apply.py rollback <备份>`）→ 再复验**。复验全部 PASS 才收尾；node/db 通道无自动回滚，按备份快照手工恢复并如实记录。**验证含回归断言**：复验不仅确认目标症状消失，还须确认修复未改变相邻契约——共享变量的其他消费方、同一响应结构的其他字段、同函数的其他调用点。修复点若复用了共享变量 / 共用结构，回归断言为必填项；只验证目标值的检查是确认式验证，它只能发现「没修好」，发现不了「修过头」。
   - **通用铁律**：所有写操作（kubectl / SSH / DB）只经 `scripts/apply.py` 一个入口——白名单外本地即拒（`NOT_WHITELISTED`，不产生连接），层级不符拒绝执行（`NEEDS_AUTH_CONFIRM`/`TIER_T3_FORBIDDEN`），备份失败不执行（`BACKUP_FAILED`）。每次写操作前必做「破坏性预分析」并声明层级（目标是否已存在 / 是否集群级 / 是否自清理 / 是否跨租户）；拿不准→T2U。备份前置对 T2R/T2U 强制；T2R 在独占测试集群不需人工授权，但创建测试/对照 Job 须自带短 ttl 或 teardown 方案，验证完一并回收。
 
 ## 脚本状态码速查
