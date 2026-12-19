@@ -162,13 +162,24 @@ PRINCIPLE_MARKERS: List[Tuple[str, re.Pattern[str]]] = [
 LONG_COMMENT_BLOCK_MIN = 4
 
 # ---------------------------------------------------------------------------
-# Dangling doc pointers: a comment / body line that points at a doc target
-# (``xxx.md``, ``ADR-NNNN``, ``见 <path>``) whose file no longer exists in the
-# scanned file's repository. A live pointer and a dead one are lexically
-# identical, so this cannot be caught by narration markers — it needs a
-# filesystem truth check. Recall only: flag, never edit.
+# Dangling doc pointers (`[悬空指针]`): a comment / body line that points at a
+# doc target (``xxx.md``, ``ADR-NNNN``, ``见 <path>``) whose file no longer
+# exists is flagged. A live pointer and a dead one are lexically identical, so
+# this needs a filesystem truth check, not a word match. Resolution bases: the
+# scanned file's dir, its git root, any docs/ dir under it, and every root
+# given via ``--repo-root`` (repeatable). Pointers into a sibling repo (a code
+# repo's comments citing the docs repo) must be scanned with that repo passed
+# as ``--repo-root``, or every one of them is misreported. A directory-prefixed
+# pointer whose file exists under any base counts as alive (stale prefix, not
+# dangling); a bare file name gets no such fallback. Exempt: lines carrying
+# history wording (已删档 / git 历史), sections named 变更历史 / CHANGELOG / ADR,
+# record-type documents, URLs, placeholder names, runtime-generated artifacts.
 # ---------------------------------------------------------------------------
 DANGLING_LABEL = "[悬空指针]"
+# Additional repository roots supplied via --repo-root. A pointer in a code
+# repo often targets a sibling docs repo; without these the resolver only
+# sees the scanned file's own repo and misreports every cross-repo pointer.
+EXTRA_REPO_ROOTS: List[str] = []
 # doc-shaped targets: markdown / adoc / rst files, or ADR ids
 DOC_POINTER_RE = re.compile(
     r"(?P<pre>见|详见|参见|参考|详见于|参见自)?[\s《「\"'`(]*"
@@ -200,7 +211,7 @@ DANGLING_GENERATED_RE = re.compile(
     r"^(outputs?|output|reports?|artifacts?|dist|build|target|tmp|\.cache)/"
     r"|^[0-9]{2}-[\w-]+\.md$"          # 00-index.md / 03-jobs-from-sites.md
     r"|^[A-Z][A-Z0-9_-]{2,}\.md$"       # DESIGN.md / REVIEW.md / STATUS.md
-    r"|^_sidebar\.md$|^index\.md$", re.I)
+    r"|^_sidebar\.md$|^index\.md$")
 # section headings under which pointers are history by definition
 DANGLING_EXEMPT_HEADINGS = re.compile(
     r"^(变更历史|变更记录|修订记录|修订历史|Changelog|CHANGELOG|History|历史记录|决策记录|ADR|Architecture Decision)", re.I)
@@ -580,47 +591,54 @@ def _dangling_section_lines(lines: List[str]) -> set:
 def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) -> bool:
     """True if *target* (a doc path or ADR id) resolves to an existing file.
 
-    Resolution bases, in order: relative to the scanned file's dir, relative to
-    the repo root, relative to any ``docs/`` dir under the repo root. ADR ids
-    match any file whose name contains the id.
+    Resolution bases, in order: relative to the scanned file's dir, then for
+    each root (the scanned file's git root plus every ``--repo-root``) the
+    root itself and any docs / adr-style dir under it. ADR ids match any file
+    whose name carries the id under any root.
+
+    Basename fallback applies only to pointers written with a directory
+    prefix. The prefix may have drifted (``hub/API-REFERENCE.md`` for a file
+    now under ``shared/``): the file is alive, the written path is stale, and
+    that belongs to stale-path cleanup rather than dangling detection. A bare
+    file name gets no fallback on purpose — a same-named file elsewhere would
+    hide a real dangling pointer.
     """
     target = target.strip().rstrip("。；;，,）)》」")
     if not target:
         return True
+    roots = [r for r in [git_root, *EXTRA_REPO_ROOTS] if r]
     bases = [os.path.dirname(os.path.abspath(scanned_path))]
-    if git_root:
-        bases.append(git_root)
+    for root in roots:
+        bases.append(root)
         for cand in ("docs", "doc", "documentation", "adr", "ADRs", "decisions"):
-            d = os.path.join(git_root, cand)
+            d = os.path.join(root, cand)
             if os.path.isdir(d):
                 bases.append(d)
     if target.upper().startswith("ADR-"):
-        # ADR id: look for a file whose name carries the id anywhere under root
-        if not git_root:
+        if not roots:
             return True
         needle = target.upper()
-        for dp, _dn, fns in os.walk(git_root):
-            if any(needle in fn.upper() for fn in fns):
-                return True
+        for root in roots:
+            for dp, _dn, fns in os.walk(root):
+                if ".git" in dp.split(os.sep):
+                    continue
+                if any(needle in fn.upper() for fn in fns):
+                    return True
         return False
     for b in bases:
         if os.path.exists(os.path.join(b, target)):
             return True
-    # Last resort: a pointer written as ``<dir>/<file>`` without the repo's own
-    # directory prefix (e.g. ``skill-name/SKILL.md`` for a file living under
-    # ``skills/skill-name/SKILL.md``). Match by basename anywhere under root.
-    if git_root and "/" in target:
-        base = os.path.basename(target)
-        if base and not base.startswith((".","*")):
-            for dp, _dn, fns in os.walk(git_root):
+    if "/" not in target:
+        return False
+    base = os.path.basename(target)
+    if base and not base.startswith((".", "*")):
+        for root in roots:
+            for dp, _dn, fns in os.walk(root):
                 if ".git" in dp.split(os.sep):
                     continue
                 if base in fns:
-                    found = os.path.join(dp, base)
-                    if os.path.basename(os.path.dirname(found)) == os.path.basename(os.path.dirname(target)):
-                        return True
+                    return True
     return False
-
 
 def _dangling_line_hit(path: str, line_no: int, text: str, git_root: Optional[str]) -> Optional[Hit]:
     """Single-line form of the dangling check, for --diff mode.
@@ -656,6 +674,10 @@ def _dangling_targets(text: str, path: str, git_root: Optional[str]):
     for m in DOC_POINTER_RE.finditer(text):
         target = m.group("target")
         if target.startswith(("http://", "https://")):
+            continue
+        # A URL whose scheme was consumed by the regex prefix (``//host/x.md``)
+        # is still a URL: the target starts with "/" or the char before it is "/".
+        if target.startswith("/") or (m.start("target") > 0 and text[m.start("target") - 1] == "/"):
             continue
         if DANGLING_PLACEHOLDER_RE.match(target) or DANGLING_GENERATED_RE.match(target):
             continue
@@ -818,7 +840,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="scan only lines added by `git diff BASE` (default BASE=HEAD) "
                              "under the given paths, instead of whole files")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument("--repo-root", action="append", default=[], metavar="DIR",
+                        help="additional repository root to resolve doc pointers against "
+                             "(repeatable). Use for sibling repos, e.g. the docs repo when "
+                             "scanning a code repo, so cross-repo pointers are not misreported.")
     args = parser.parse_args(argv)
+    EXTRA_REPO_ROOTS[:] = [os.path.abspath(r) for r in args.repo_root if r.strip()]
 
     exts = [e.strip().lower().lstrip(".") for e in args.ext.split(",") if e.strip()]
     all_hits: List[Hit] = []
