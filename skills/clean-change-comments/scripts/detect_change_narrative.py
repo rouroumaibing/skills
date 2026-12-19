@@ -236,9 +236,12 @@ ALIAS_RE = re.compile(
 # The destination is checked for reachability: a file that exists, plus (when
 # written) a section number or record alias that exists inside that file.
 DESTINATION_RE = re.compile(
-    r"(?:权威入|权威见|已并入|并入|折叠入|折叠到|迁移至|迁移到|迁至|迁到|改为见|见)\s*"
+    r"(?:权威入|权威见|已并入|并入|折叠入|折叠到|迁移至|迁移到|迁至|迁到)\s*"
     r"(?:本文件|本文档|本文)?\s*[`\"「《]?"
-    r"(?P<dest>[\w./-]+\.md(?:\s*(?:§|#)[\w.]+)?|ui-\d{2}(?:-[\w-]+)?(?:\s+R\d{1,2})?|[A-Za-z]*-?R\d{1,2}|§[\w.]+)")
+    # The anchor may sit after a closing backtick: ``X.md` R5`` / ``X.md` §99``.
+    # The optional group is non-capturing and the backtick is not part of dest.
+    r"(?P<dest>[\w./-]+\.md)(?:[`\u2019]?\s*(?P<anchor>(?:§|#)[\w.]+|ui-\d{2}(?:-[\w-]+)?(?:\s+R\d{1,2})?|[A-Za-z]*-?R\d{1,2}|§[\w.]+))?"
+    r"|(?P<dest2>ui-\d{2}(?:-[\w-]+)?(?:\s+R\d{1,2})?|[A-Za-z]*-?R\d{1,2}|§[\w.]+)")
 # (git_root, target) -> has a deletion commit. Populated lazily per run.
 _DELETION_CACHE: Dict[tuple, bool] = {}
 # (root, alias) -> alias found in a heading. Populated lazily per run.
@@ -776,9 +779,14 @@ def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) ->
                 if any(upper in fn.upper() for fn in fns):
                     return RES_OK, os.path.join(dp, fn)
         return RES_ALIAS if _alias_in_headings(roots, upper) else RES_DANGLING, ""
-    for b in bases:
-        if os.path.exists(os.path.join(b, target)):
-            return RES_OK, os.path.join(b, target)
+    # A bare file name (no directory part) is reported as BARE even when a
+    # docs-dir fallback base holds it: otherwise the same bare name is OK in
+    # one repo and BARE in another, depending on where the file happens to
+    # live. Only a directory-qualified pointer resolves straight to OK.
+    if "/" in target:
+        for b in bases:
+            if os.path.exists(os.path.join(b, target)):
+                return RES_OK, os.path.join(b, target)
     # numbered alias (R5 / N-33 / UI-V02) that is not a file name
     if ALIAS_RE.match(target):
         return (RES_ALIAS if _alias_in_headings(roots, target) else RES_DANGLING), ""
@@ -840,7 +848,9 @@ def _anchor_in_file(path: str, anchor: str) -> bool:
             s = line.lstrip()
             if not s.startswith("#"):
                 continue
-            if re.search(r"§\s*" + num + r"(?!\d)", s) or re.search(r"^#{1,6}\s+" + num + r"(?![\d.])", s):
+            # ``12`` must not match ``123``; a trailing ``.`` is the normal
+            # heading-number terminator (``## 12. Decisions``), not a mismatch.
+            if re.search(r"§\s*" + num + r"(?!\d)", s) or re.search(r"^#{1,6}\s+" + num + r"(?!\d)", s):
                 return True
         return False
     return a.upper() in body.upper()
@@ -857,15 +867,27 @@ def _destination_unreachable(text: str, path: str, git_root: Optional[str]) -> O
     m = DESTINATION_RE.search(text)
     if not m:
         return None
-    dest = m.group("dest")
+    dest = m.group("dest") or m.group("dest2")
+    anchor = (m.group("anchor") or "") if m.group("dest") else ""
+    if anchor and dest.endswith(".md"):
+        dest = dest + " " + anchor
     # A bare section reference (``折叠入本文件 §3``) has no file part; check
     # it before splitting, or the split yields an empty file name.
     if dest.startswith("§"):
         return None if _anchor_in_file(path, dest) else dest
     file_part, sec_part = dest, ""
-    if "§" in dest:
-        file_part, sec_part = dest.split("§", 1)
-        sec_part = "§" + sec_part
+    # Anything after the ``.md`` is the anchor inside that file, however it is
+    # written: ``X.md§3`` / ``X.md §3`` / ``X.md R5`` / ``X.md ui-12 R5``.
+    m_file = re.match(r"^(?P<file>[\w./-]+\.(?:md|markdown))(?P<rest>.*)$", dest)
+    if m_file:
+        file_part = m_file.group("file")
+        sec_part = m_file.group("rest").strip()
+        if sec_part.startswith("§"):
+            pass
+        elif ALIAS_RE.match(sec_part) or re.match(r"^ui-\d{2}(?:-[\w-]+)?(?:\s+R\d{1,2})?$", sec_part):
+            sec_part = "§" + sec_part  # route alias anchors through the same check
+        else:
+            sec_part = ""
     if file_part.endswith((".md", ".markdown")):
         status, detail = _resolve_pointer(file_part, path, git_root)
         if status in (RES_DANGLING,):
@@ -909,12 +931,12 @@ def _classify_unresolved(target: str, text: str, path: str, git_root: Optional[s
     """
     # A stated destination is the stronger claim: check it first, whatever the
     # verb. "已删除，权威入 ui-12 R5" is only as true as R5 is reachable.
-    if DESTINATION_RE.search(text):
-        return DESTINATION_LABEL if _destination_unreachable(text, path, git_root) else HISTORICAL_POINTER_LABEL
-    if MOVED_POINTER_RE.search(text):
-        # Moved without a written destination: no deletion commit to find; the
-        # move itself is the claim and nothing on the line can contradict it.
-        return HISTORICAL_POINTER_LABEL
+    # The current target is masked out of the line first, or a live file that
+    # merely sits beside the dead one (``X 已删，折叠入 Y``) would be taken as
+    # the destination and vouch for the move.
+    masked = text.replace(target, " ")
+    if MOVED_POINTER_RE.search(text) and DESTINATION_RE.search(masked):
+        return DESTINATION_LABEL if _destination_unreachable(masked, path, git_root) else HISTORICAL_POINTER_LABEL
     if HISTORICAL_POINTER_RE.search(text):
         return HISTORICAL_POINTER_LABEL if _has_deletion_record(git_root, target) else UNTRACKED_POINTER_LABEL
     return DANGLING_LABEL
