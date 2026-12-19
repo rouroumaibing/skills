@@ -44,10 +44,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import re
 import sys
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
 # Change-narrative marker patterns: conservative transitions ("was X, now Y") only.
@@ -180,17 +181,79 @@ DANGLING_LABEL = "[悬空指针]"
 # repo often targets a sibling docs repo; without these the resolver only
 # sees the scanned file's own repo and misreports every cross-repo pointer.
 EXTRA_REPO_ROOTS: List[str] = []
+# Resolution outcomes for a doc pointer. A pointer is not a yes/no question:
+# the same written path can assert "this repo has it", "a sibling repo has
+# it", "a record with this number exists", or "it used to exist and its
+# content went to X". Each gets its own label so a reader can act on the
+# label without re-deriving the nature from the path shape.
+RES_OK = "OK"                            # resolves to a file
+RES_BARE = "BARE"                        # bare name; file exists somewhere in a root
+RES_EXTERNAL = "EXTERNAL"                # matched --external-map
+RES_ALIAS = "ALIAS"                      # numbered record found in a heading / anchor
+RES_HISTORICAL = "HISTORICAL"            # history wording + git deletion record
+RES_HISTORICAL_UNTRACKED = "HISTORICAL_UNTRACKED"  # history wording, no git record
+RES_DANGLING = "DANGLING"                # exists nowhere, no history claim
+BARE_POINTER_LABEL = "[裸指针]"
+BARE_AMBIGUOUS_LABEL = "[裸指针·二义]"
+EXTERNAL_POINTER_LABEL = "[跨仓指针]"
+ALIAS_POINTER_LABEL = "[编号别名]"
+HISTORICAL_POINTER_LABEL = "[历史指针]"
+UNTRACKED_POINTER_LABEL = "[历史指针·未入库]"
+DESTINATION_LABEL = "[去向不可达]"
+# Info-level pointer labels: the pointer is legitimate; the label only makes
+# its nature visible. Everything else (including the wording channels) is a
+# candidate the reader must act on.
+INFO_LABELS = frozenset({BARE_POINTER_LABEL, EXTERNAL_POINTER_LABEL, ALIAS_POINTER_LABEL, HISTORICAL_POINTER_LABEL})
+
+
+def _is_info(pattern: str) -> bool:
+    """True if *pattern* starts with an info-level pointer label."""
+    return any(pattern.startswith(lbl) for lbl in INFO_LABELS)
+# Named external locations supplied via --external-map name=dir (repeatable).
+# A pointer whose written path starts with *name* resolves against *dir*, e.g.
+# ``--external-map governance=../sibling/governance`` resolves
+# ``governance/miss-log.md``. Matched pointers are info-level, not errors.
+EXTERNAL_MAP: Dict[str, str] = {}
+# Line-level history wording. A pointer on a line carrying one of these phrases
+# asserts "this file used to exist; it was removed / folded into X", so absence
+# is the expected outcome, not the error. The claim is verified against git:
+# a deletion record makes it HISTORICAL, no record makes it UNTRACKED.
+HISTORICAL_POINTER_RE = re.compile(
+    r"已删档|已删除|已删\b|已归档|已迁移|已合并|已废弃|已拆分|已重命名|已移动|已取代"
+    r"|已由.{0,12}取代|已清理|已折叠|折叠入|折叠到|闭环后|来源[:：]\s*原|原\s*`|此前的|旧文档"
+    r"|git 历史|git log|历史提交|可在历史中|历史可查")
+# Subset of history wording that claims the content MOVED rather than was
+# deleted. A move leaves no deletion commit, so git cannot back it; the claim
+# is checked by whether the stated destination is reachable instead.
+MOVED_POINTER_RE = re.compile(
+    r"已迁移|迁移到|迁到|已移动|已重命名|折叠入|折叠到|已并入|并入|闭环后|权威入|权威见")
+# Numbered-record aliases: ADR-002 / N-33 / O-22 / G-13 / UI-V02 / R5. The number
+# lives in a heading or a table row rather than in a file name, so file existence
+# cannot answer; the alias is searched for in headings and explicit anchors.
+ALIAS_RE = re.compile(
+    r"^(?:(?P<prefix>ADR|N|O|G|UI-V|UI|TD|R)-?(?P<num>\d{1,3}(?:\.\d+)?[a-z]?)|(?P<bare>R\d{1,2}))$", re.I)
+# Where a history pointer says its content went: 权威入 X / 折叠入 Y / 见 Z.
+# The destination is checked for reachability: a file that exists, plus (when
+# written) a section number or record alias that exists inside that file.
+DESTINATION_RE = re.compile(
+    r"(?:权威入|权威见|已并入|并入|折叠入|折叠到|迁移至|迁移到|迁至|迁到|改为见|见)\s*"
+    r"(?:本文件|本文档|本文)?\s*[`\"「《]?"
+    r"(?P<dest>[\w./-]+\.md(?:\s*(?:§|#)[\w.]+)?|ui-\d{2}(?:-[\w-]+)?(?:\s+R\d{1,2})?|[A-Za-z]*-?R\d{1,2}|§[\w.]+)")
+# (git_root, target) -> has a deletion commit. Populated lazily per run.
+_DELETION_CACHE: Dict[tuple, bool] = {}
+# (root, alias) -> alias found in a heading. Populated lazily per run.
+_ALIAS_CACHE: Dict[tuple, bool] = {}
 # doc-shaped targets: markdown / adoc / rst files, or ADR ids
+# A doc pointer is written three ways: with an extension (``x.md``), as an ADR
+# id, or as an upper-case document stem followed by a section (``CONSOLE-P2-
+# UX-DESIGN §2.2`` in a heading parenthesis). The third carries no extension,
+# so the stem plus the ``§`` is what makes it a pointer rather than a word.
 DOC_POINTER_RE = re.compile(
     r"(?P<pre>见|详见|参见|参考|详见于|参见自)?[\s《「\"'`(]*"
-    r"(?P<target>(?:[\w./-]+/)?[\w-]+\.(?:md|markdown|adoc|rst)|ADR-\d{3,4})"
+    r"(?P<target>(?:[\w./-]+/)?[\w-]+\.(?:md|markdown|adoc|rst)|ADR-\d{3,4}"
+    r"|(?=[A-Z0-9]+(?:-[A-Z0-9]+){2,}\s*[)\]]?\s*§)[A-Z0-9]+(?:-[A-Z0-9]+)+)"
     r"(?:[\s》」\"'`)]*(?P<sec>§[\w.]+|#[\w-]+))?")
-# lines that legitimately refer to removed material (history pointers)
-DANGLING_EXEMPT_RE = re.compile(
-    r"已删档|已删除|已归档|已迁移|已合并|已废弃|已拆分|已重命名|已移动"
-    r"|git 历史|git log|历史提交|变更历史|CHANGELOG|changelog|见历史|可在历史中")
-# placeholders / generic references are not real paths: xxx, <...>, README,
-# CLAUDE.md, AGENTS.md, sample output names like code-analysis.md
+# Placeholders / generic references are not real paths.
 DANGLING_PLACEHOLDER_RE = re.compile(
     r"^(xxx|yyy|zzz|<[^>]+>|\*|README|CHANGELOG|LICENSE|CLAUDE\.md|AGENTS\.md|MAINTAINERS\.md)$"
     r"|^(xxx|yyy|zzz|<[^>]+>)"
@@ -210,7 +273,10 @@ DANGLING_PLACEHOLDER_RE = re.compile(
 DANGLING_GENERATED_RE = re.compile(
     r"^(outputs?|output|reports?|artifacts?|dist|build|target|tmp|\.cache)/"
     r"|^[0-9]{2}-[\w-]+\.md$"          # 00-index.md / 03-jobs-from-sites.md
-    r"|^[A-Z][A-Z0-9_-]{2,}\.md$"       # DESIGN.md / REVIEW.md / STATUS.md
+    # Only a single upper-case word is a generated artifact name. A hyphenated
+    # upper-case stem (DESIGN-SPEC.md, CONSOLE-UI-ROADMAP.md) is a document
+    # name and must be resolved like any pointer.
+    r"|^[A-Z][A-Z0-9]{2,}\.md$"         # DESIGN.md / REVIEW.md / STATUS.md
     r"|^_sidebar\.md$|^index\.md$")
 # section headings under which pointers are history by definition
 DANGLING_EXEMPT_HEADINGS = re.compile(
@@ -521,11 +587,13 @@ def scan_file(path: str, ext: str) -> List[Hit]:
         md_targets = [(i, l) for i, l in enumerate(lines, start=1)]
     else:
         md_targets = targets
-    reported = {h.line_no for h in hits}
-    for h in _dangling_hits(path, md_targets):
-        if h.line_no not in reported:
-            hits.append(h)
-            reported.add(h.line_no)
+    # Pointer findings outrank wording findings on the same line: a line that
+    # both narrates a change and points at a vanished file is a pointer
+    # problem first. The pointer Hit replaces any wording Hit on that line.
+    pointer_hits = _dangling_hits(path, md_targets)
+    pointer_lines = {h.line_no for h in pointer_hits}
+    hits = [h for h in hits if h.line_no not in pointer_lines]
+    hits.extend(pointer_hits)
 
     # HTML-like recall: comment texts and raw lines carrying bare dates.
     # Prototypes double as living docs; dated annotations hidden in visible
@@ -572,7 +640,18 @@ def _dangling_section_lines(lines: List[str]) -> set:
     """
     out: set = set()
     exempt_level: Optional[int] = None
+    in_fence = False
     for i, line in enumerate(lines, start=1):
+        # Fenced code blocks hold sample paths by design; they are not
+        # pointers into this repo. The fence line itself is not a pointer
+        # either, so it is skipped along with the block.
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            out.add(i)
+            continue
+        if in_fence:
+            out.add(i)
+            continue
         m = re.match(r"^(#{1,6})\s+(.*)", line)
         if m:
             level = len(m.group(1))
@@ -588,24 +667,89 @@ def _dangling_section_lines(lines: List[str]) -> set:
     return out
 
 
-def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) -> bool:
-    """True if *target* (a doc path or ADR id) resolves to an existing file.
+def _has_deletion_record(git_root: Optional[str], target: str) -> bool:
+    """True if any commit under *git_root* deleted a path ending in *target*.
 
-    Resolution bases, in order: relative to the scanned file's dir, then for
-    each root (the scanned file's git root plus every ``--repo-root``) the
-    root itself and any docs / adr-style dir under it. ADR ids match any file
-    whose name carries the id under any root.
+    History wording claims a file was removed; git is the only thing that can
+    confirm it. Cached per (root, target) so a run touches git once per name.
+    """
+    if not git_root:
+        return True  # no repo to ask: give the claim the benefit of the doubt
+    key = (git_root, target)
+    if key in _DELETION_CACHE:
+        return _DELETION_CACHE[key]
+    found = False
+    try:
+        proc = subprocess.run(
+            ["git", "-C", git_root, "log", "--all", "--diff-filter=D", "--format=%h", "--", target],
+            capture_output=True, text=True, timeout=30)
+        found = bool(proc.stdout.strip())
+        if not found:
+            # The written path may carry a stale directory prefix; try the
+            # bare file name so a moved-then-deleted file still counts.
+            base = os.path.basename(target)
+            if base and base != target:
+                proc = subprocess.run(
+                    ["git", "-C", git_root, "log", "--all", "--diff-filter=D", "--format=%h", "--", base],
+                    capture_output=True, text=True, timeout=30)
+                found = bool(proc.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        found = True  # git unavailable: do not turn a tooling failure into a finding
+    _DELETION_CACHE[key] = found
+    return found
 
-    Basename fallback applies only to pointers written with a directory
-    prefix. The prefix may have drifted (``hub/API-REFERENCE.md`` for a file
-    now under ``shared/``): the file is alive, the written path is stale, and
-    that belongs to stale-path cleanup rather than dangling detection. A bare
-    file name gets no fallback on purpose — a same-named file elsewhere would
-    hide a real dangling pointer.
+
+def _alias_in_headings(roots: List[str], alias: str) -> bool:
+    """True if *alias* (e.g. ADR-002, R5) appears as a heading or anchor in any root."""
+    needle = alias.upper()
+    for root in roots:
+        key = (root, needle)
+        if key in _ALIAS_CACHE:
+            if _ALIAS_CACHE[key]:
+                return True
+            continue
+        found = False
+        for dp, _dn, fns in os.walk(root):
+            if ".git" in dp.split(os.sep):
+                continue
+            for fn in fns:
+                if not fn.lower().endswith((".md", ".markdown", ".txt")):
+                    continue
+                try:
+                    with open(os.path.join(dp, fn), "r", encoding="utf-8", errors="replace") as f:
+                        for line in f:
+                            s = line.strip()
+                            if not s or s[0] not in "#<":
+                                continue
+                            if needle in s.upper():
+                                found = True
+                                break
+                except OSError:
+                    continue
+                if found:
+                    break
+            if found:
+                break
+        _ALIAS_CACHE[key] = found
+        if found:
+            return True
+    return False
+
+
+def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) -> Tuple[str, str]:
+    """Resolve *target* against the scanned file's repo and return ``(status, detail)``.
+
+    Bases, in order: the scanned file's dir; then for each root (git root plus
+    every ``--repo-root``) the root itself and any docs / adr-style dir under
+    it. ``--external-map`` names are tried as a prefix. ADR ids match a file
+    whose name carries the id. A directory-prefixed pointer whose prefix
+    drifted is alive by basename fallback; a bare file name is BARE (alive but
+    ambiguous) and never silently OK. When nothing resolves, a history claim on
+    the line (checked by the caller) decides HISTORICAL vs DANGLING.
     """
     target = target.strip().rstrip("。；;，,）)》」")
     if not target:
-        return True
+        return RES_OK, ""
     roots = [r for r in [git_root, *EXTRA_REPO_ROOTS] if r]
     bases = [os.path.dirname(os.path.abspath(scanned_path))]
     for root in roots:
@@ -614,31 +758,46 @@ def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) ->
             d = os.path.join(root, cand)
             if os.path.isdir(d):
                 bases.append(d)
-    if target.upper().startswith("ADR-"):
+    # --external-map: written path starts with a named location
+    for name, d in EXTERNAL_MAP.items():
+        if target.startswith(name.rstrip("/") + "/"):
+            rel = target[len(name.rstrip("/")) + 1:]
+            for b in (d, *(os.path.join(d, c) for c in ("docs", "adr", "decisions") if os.path.isdir(os.path.join(d, c)))):
+                if os.path.exists(os.path.join(b, rel)):
+                    return RES_EXTERNAL, os.path.join(b, rel)
+    upper = target.upper()
+    if upper.startswith("ADR-"):
         if not roots:
-            return True
-        needle = target.upper()
+            return RES_OK, ""
         for root in roots:
             for dp, _dn, fns in os.walk(root):
                 if ".git" in dp.split(os.sep):
                     continue
-                if any(needle in fn.upper() for fn in fns):
-                    return True
-        return False
+                if any(upper in fn.upper() for fn in fns):
+                    return RES_OK, os.path.join(dp, fn)
+        return RES_ALIAS if _alias_in_headings(roots, upper) else RES_DANGLING, ""
     for b in bases:
         if os.path.exists(os.path.join(b, target)):
-            return True
-    if "/" not in target:
-        return False
+            return RES_OK, os.path.join(b, target)
+    # numbered alias (R5 / N-33 / UI-V02) that is not a file name
+    if ALIAS_RE.match(target):
+        return (RES_ALIAS if _alias_in_headings(roots, target) else RES_DANGLING), ""
     base = os.path.basename(target)
-    if base and not base.startswith((".", "*")):
-        for root in roots:
-            for dp, _dn, fns in os.walk(root):
-                if ".git" in dp.split(os.sep):
-                    continue
-                if base in fns:
-                    return True
-    return False
+    if not base or base.startswith((".", "*")):
+        return RES_DANGLING, ""
+    matches: List[str] = []
+    for root in roots:
+        for dp, _dn, fns in os.walk(root):
+            if ".git" in dp.split(os.sep):
+                continue
+            if base in fns:
+                matches.append(os.path.join(dp, base))
+    if not matches:
+        return RES_DANGLING, ""
+    if "/" in target:
+        # prefix drifted; file is alive
+        return RES_OK, matches[0]
+    return RES_BARE, "\n".join(matches)
 
 def _dangling_line_hit(path: str, line_no: int, text: str, git_root: Optional[str]) -> Optional[Hit]:
     """Single-line form of the dangling check, for --diff mode.
@@ -648,7 +807,7 @@ def _dangling_line_hit(path: str, line_no: int, text: str, git_root: Optional[st
     reading the target file on demand; without this a changelog line would be
     flagged just because diff mode lacks whole-file context.
     """
-    if not text or DANGLING_EXEMPT_RE.search(text):
+    if not text:
         return None
     if _is_record_doc(path, _ext_of(path)):
         return None
@@ -658,18 +817,116 @@ def _dangling_line_hit(path: str, line_no: int, text: str, git_root: Optional[st
                 return None
     except OSError:
         pass
-    for target, sec in _dangling_targets(text, path, git_root):
+    for target, sec, label in _dangling_targets(text, path, git_root):
         return Hit(path=path, line_no=line_no,
-                   pattern=f"{DANGLING_LABEL} target={target}{sec}", text=text.strip()[:200])
+                   pattern=f"{label} target={target}{sec}", text=text.strip()[:200])
     return None
 
 
-def _dangling_targets(text: str, path: str, git_root: Optional[str]):
-    """Yield ``(target, sec)`` pairs in *text* that do not resolve to a file.
+def _anchor_in_file(path: str, anchor: str) -> bool:
+    """True if *anchor* (``§8.2``, ``R5``, ``ADR-002``) appears in *path*'s text."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            body = f.read()
+    except OSError:
+        return False
+    a = anchor.strip()
+    if a.startswith("§"):
+        # A section number is a heading, so it is looked for on heading lines
+        # only. Searching the whole body would let the destination sentence
+        # itself (``折叠入本文件 §3``) vouch for the section it names.
+        num = re.escape(a[1:].rstrip("."))
+        for line in body.splitlines():
+            s = line.lstrip()
+            if not s.startswith("#"):
+                continue
+            if re.search(r"§\s*" + num + r"(?!\d)", s) or re.search(r"^#{1,6}\s+" + num + r"(?![\d.])", s):
+                return True
+        return False
+    return a.upper() in body.upper()
 
-    A pointer is skipped when it is a URL, a placeholder / generated artifact
-    (forward reference), or resolves against the scanned file's dir, the repo
-    root, a docs dir, or by ``<dir>/<file>`` basename fallback.
+
+def _destination_unreachable(text: str, path: str, git_root: Optional[str]) -> Optional[str]:
+    """Return the written destination if it cannot be reached, else None.
+
+    A history pointer on a line that names a destination (``已删，权威入
+    ui-12 R5``) makes a second claim. The file part must resolve like any
+    pointer; an attached section / alias must exist inside that file; a bare
+    section reference (``见 §8.x``) is checked against the scanned file itself.
+    """
+    m = DESTINATION_RE.search(text)
+    if not m:
+        return None
+    dest = m.group("dest")
+    # A bare section reference (``折叠入本文件 §3``) has no file part; check
+    # it before splitting, or the split yields an empty file name.
+    if dest.startswith("§"):
+        return None if _anchor_in_file(path, dest) else dest
+    file_part, sec_part = dest, ""
+    if "§" in dest:
+        file_part, sec_part = dest.split("§", 1)
+        sec_part = "§" + sec_part
+    if file_part.endswith((".md", ".markdown")):
+        status, detail = _resolve_pointer(file_part, path, git_root)
+        if status in (RES_DANGLING,):
+            return dest
+        if status == RES_BARE:
+            detail = detail.split("\n")[0] if detail else ""
+        if sec_part and detail and not _anchor_in_file(detail, sec_part):
+            return dest
+        return None
+    # ``ui-12 R5``: a short record id plus the section inside it. The record is
+    # found by its stem anywhere under the roots; the section must be inside.
+    m2 = re.match(r"^(?P<stem>ui-\d{2}(?:-[\w-]+)?)(?:\s+(?P<anchor>R\d{1,2}))?$", file_part)
+    if m2:
+        stem = m2.group("stem")
+        anchor = m2.group("anchor") or ""
+        for root in [r for r in [git_root, *EXTRA_REPO_ROOTS] if r]:
+            for dp, _dn, fns in os.walk(root):
+                if ".git" in dp.split(os.sep):
+                    continue
+                for fn in fns:
+                    if fn.lower().endswith(".md") and os.path.splitext(fn)[0].startswith(stem):
+                        if not anchor or _anchor_in_file(os.path.join(dp, fn), anchor):
+                            return None
+                        return dest
+        return dest
+    # bare section / alias: must exist in the scanned file (or any root for aliases)
+    if file_part.startswith("§"):
+        return None if _anchor_in_file(path, file_part) else dest
+    if ALIAS_RE.match(file_part):
+        roots = [r for r in [git_root, *EXTRA_REPO_ROOTS] if r]
+        return None if _alias_in_headings(roots, file_part) else dest
+    return None
+
+
+def _classify_unresolved(target: str, text: str, path: str, git_root: Optional[str]) -> str:
+    """Pick the label for a target that resolved to nothing on disk.
+
+    History wording on the line turns absence into a claim: a git deletion
+    record backs it ([历史指针], info), no record leaves it unverifiable
+    ([历史指针·未入库], error). Without history wording it is simply dangling.
+    """
+    # A stated destination is the stronger claim: check it first, whatever the
+    # verb. "已删除，权威入 ui-12 R5" is only as true as R5 is reachable.
+    if DESTINATION_RE.search(text):
+        return DESTINATION_LABEL if _destination_unreachable(text, path, git_root) else HISTORICAL_POINTER_LABEL
+    if MOVED_POINTER_RE.search(text):
+        # Moved without a written destination: no deletion commit to find; the
+        # move itself is the claim and nothing on the line can contradict it.
+        return HISTORICAL_POINTER_LABEL
+    if HISTORICAL_POINTER_RE.search(text):
+        return HISTORICAL_POINTER_LABEL if _has_deletion_record(git_root, target) else UNTRACKED_POINTER_LABEL
+    return DANGLING_LABEL
+
+
+def _dangling_targets(text: str, path: str, git_root: Optional[str]):
+    """Yield ``(target, sec, label)`` for every doc pointer in *text* that is
+    not a plain resolved file.
+
+    URL, placeholder and generated-artifact pointers are skipped. A resolved
+    pointer yields nothing. BARE / EXTERNAL / ALIAS / HISTORICAL yield their
+    info-level label; UNTRACKED / DANGLING yield an error-level label.
     """
     for m in DOC_POINTER_RE.finditer(text):
         target = m.group("target")
@@ -681,10 +938,29 @@ def _dangling_targets(text: str, path: str, git_root: Optional[str]):
             continue
         if DANGLING_PLACEHOLDER_RE.match(target) or DANGLING_GENERATED_RE.match(target):
             continue
-        if _resolve_pointer(target, path, git_root):
+        status, detail = _resolve_pointer(target, path, git_root)
+        if status == RES_OK:
             continue
-        yield target, (m.group("sec") or "")
-
+        # A heading that defines the number (``# Decision ADR-0007``) is the
+        # record itself, not a pointer to it.
+        if status == RES_ALIAS and text.lstrip().startswith("#"):
+            continue
+        if status == RES_BARE:
+            matches = [d for d in (detail or "").split("\n") if d]
+            n = len(matches)
+            label = BARE_AMBIGUOUS_LABEL if n >= 2 else BARE_POINTER_LABEL
+            # Show where the name actually lives so the fix (add the prefix) is
+            # mechanical; ambiguity shows every candidate, uniqueness shows one.
+            shown = " | ".join(os.path.relpath(x, git_root) if git_root and x.startswith(git_root) else x for x in matches[:3])
+            yield target, (m.group("sec") or ""), f"{label} ({n} 处: {shown})"
+            continue
+        if status == RES_EXTERNAL:
+            yield target, (m.group("sec") or ""), EXTERNAL_POINTER_LABEL
+            continue
+        if status == RES_ALIAS:
+            yield target, (m.group("sec") or ""), ALIAS_POINTER_LABEL
+            continue
+        yield target, (m.group("sec") or ""), _classify_unresolved(target, text, path, git_root)
 
 def _dangling_hits(path: str, targets) -> List[Hit]:
     """Flag doc pointers whose target file is missing from the scanned repo."""
@@ -699,13 +975,14 @@ def _dangling_hits(path: str, targets) -> List[Hit]:
     for line_no, text in targets:
         if not text or line_no in exempt_lines:
             continue
-        if DANGLING_EXEMPT_RE.search(text):
-            continue
-        for target, sec in _dangling_targets(text, path, git_root):
+        seen: set = set()
+        for target, sec, label in _dangling_targets(text, path, git_root):
+            if (target, label) in seen:
+                continue
+            seen.add((target, label))
             hits.append(Hit(path=path, line_no=line_no,
-                            pattern=f"{DANGLING_LABEL} target={target}{sec}",
+                            pattern=f"{label} target={target}{sec}",
                             text=text.strip()[:200]))
-            break
     return hits
 
 
@@ -840,12 +1117,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="scan only lines added by `git diff BASE` (default BASE=HEAD) "
                              "under the given paths, instead of whole files")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument("--external-map", action="append", default=[], metavar="NAME=DIR",
+                        help="named external location a pointer path may start with "
+                             "(repeatable), e.g. governance=../sibling/governance; matched "
+                             "pointers are reported as cross-repo, not dangling")
     parser.add_argument("--repo-root", action="append", default=[], metavar="DIR",
                         help="additional repository root to resolve doc pointers against "
                              "(repeatable). Use for sibling repos, e.g. the docs repo when "
                              "scanning a code repo, so cross-repo pointers are not misreported.")
     args = parser.parse_args(argv)
     EXTRA_REPO_ROOTS[:] = [os.path.abspath(r) for r in args.repo_root if r.strip()]
+    EXTERNAL_MAP.clear()
+    for item in args.external_map:
+        name, sep, d = item.partition("=")
+        if sep and name.strip() and d.strip():
+            EXTERNAL_MAP[name.strip()] = os.path.abspath(d.strip())
 
     exts = [e.strip().lower().lstrip(".") for e in args.ext.split(",") if e.strip()]
     all_hits: List[Hit] = []
@@ -860,15 +1146,19 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.json:
         payload = [{"path": h.path, "line": h.line_no,
-                    "pattern": h.pattern, "text": h.text} for h in all_hits]
+                    "pattern": h.pattern, "text": h.text,
+                    "level": "info" if _is_info(h.pattern) else "error"} for h in all_hits]
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         if not all_hits:
             print("✓ 未发现变更叙述类注释候选。")
         else:
-            print(f"发现 {len(all_hits)} 处候选（需人工复核，脚本不自动修改）：\n")
+            n_err = sum(1 for h in all_hits if not _is_info(h.pattern))
+            n_info = len(all_hits) - n_err
+            print(f"发现 {n_err} 处候选 + {n_info} 处指针性质提示（需人工复核，脚本不自动修改）：\n")
             for h in all_hits:
-                print(f"{h.path}:{h.line_no} | 命中[{h.pattern}]")
+                kind = "提示" if _is_info(h.pattern) else "命中"
+                print(f"{h.path}:{h.line_no} | {kind}[{h.pattern}]")
                 print(f"    {h.text}\n")
 
     return 1 if all_hits else 0
