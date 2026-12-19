@@ -200,10 +200,11 @@ ALIAS_POINTER_LABEL = "[编号别名]"
 HISTORICAL_POINTER_LABEL = "[历史指针]"
 UNTRACKED_POINTER_LABEL = "[历史指针·未入库]"
 DESTINATION_LABEL = "[去向不可达]"
+SECTION_LABEL = "[章节不存在]"
 # Info-level pointer labels: the pointer is legitimate; the label only makes
 # its nature visible. Everything else (including the wording channels) is a
 # candidate the reader must act on.
-INFO_LABELS = frozenset({BARE_POINTER_LABEL, EXTERNAL_POINTER_LABEL, ALIAS_POINTER_LABEL, HISTORICAL_POINTER_LABEL})
+INFO_LABELS = frozenset({BARE_POINTER_LABEL, EXTERNAL_POINTER_LABEL, ALIAS_POINTER_LABEL, HISTORICAL_POINTER_LABEL, SECTION_LABEL})
 
 
 def _is_info(pattern: str) -> bool:
@@ -987,6 +988,13 @@ def _dangling_targets(text: str, path: str, git_root: Optional[str]):
             continue
         status, detail = _resolve_pointer(target, path, git_root)
         if status == RES_OK:
+            # The file exists; a numeric section written after it must exist
+            # inside it too. Only ``§<digits>`` is checked: a placeholder
+            # (``§N.x``) is not a claim, and alias anchors in plain prose
+            # are too ambiguous to verify mechanically.
+            sec = (m.group("sec") or "").strip()
+            if re.fullmatch(r"§\d+(?:\.\d+)*\.?", sec) and detail and not _anchor_in_file(detail, sec):
+                yield target, sec, SECTION_LABEL
             continue
         # A heading that defines the number (``# Decision ADR-0007``) is the
         # record itself, not a pointer to it.
