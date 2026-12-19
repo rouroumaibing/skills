@@ -32,7 +32,9 @@
 2. **可选覆盖键**（不写则用默认值，保持 config 极简）：
    - `conn.user`：SSH 用户，默认 `root`。
    - `conn.namespace` / `conn.context`：跳板机 kubectl 的 namespace / context，缺省用跳板机当前。注意：`logs.py` 的查询默认 `-A` 全 namespace 发现，`-n <ns>` 显式收窄优先，业务 pod 不在 default namespace 也**无需**再配 `namespace`。
-   - `conn.scan_dirs`：节点日志**扫描目录集**（发现面默认开放、读取面按此收敛），缺省为 `/var/log`、`/var/log/pods`、`/var/log/containers`、`/data/logs`（`/var/lib/kubelet` 含节点 pki 私钥，刻意不进缺省集；确需读取再显式加入）。`node-log` 的读取路径与 `node-find` 的搜索范围都受此集约束；**集外路径确需读取时用 `node-log --any-path` 显式越界**（必回显告警，可审计）。收窄此集即可收紧边界；**敏感日志目录（secure / audit 等）请勿列入**，避免内容进入模型上下文。
+   - `conn.scan_dirs`：节点日志**扫描目录集**（发现面默认开放、读取面按此收敛），缺省为 `/var/log`、`/var/log/pods`、`/var/log/containers`、`/data/logs`（`/var/lib/kubelet` 含节点 pki 私钥，刻意不进缺省集；确需读取再显式加入）。`node-log` 的读取路径与 `node-find` 的搜索范围都受此集约束；
+     - **集外路径确需读取时用 `node-log --any-path` 显式越界**（必回显告警，可审计）。
+     - 收窄此集即可收紧边界；**敏感日志目录（secure / audit 等）请勿列入**，避免内容进入模型上下文。
    - `conn.node_ips`：节点名 -> IP 静态映射（可选）。kubectl 不可用/未安装时，节点通道靠它把节点名解析为 IP；也可直接在 `<node>` 传 IP 绕过解析。
    - `conn.sshpassword`：连**非集群机器**的共享密码列表（可选），按顺序逐个尝试直到成功。用于 `host-exec` / `host-log` 经跳板机 direct-tcpip 隧道直连任意机器；user 取 `conn.user`（默认 root）、port 默认 22。**只写本地 config.yaml，该文件不入库**（仓库只提交 `config.yaml.example` 模板），建议权限 600。
    - `conn.host_credentials`（高级覆盖，可选）：`host -> {user, password, port}`，为特定机器定制 user/port 或单密码；配置后**优先于**共享 `sshpassword`。多数场景只需 `sshpassword`，无需逐机配置。
@@ -41,13 +43,17 @@
    - `remediation.shared_cluster`：缺省 `true`（fail-safe：按共享/近生产集群处理，T2R 写操作也需 `--confirm` 显式授权；**空值（`shared_cluster:`）与无法识别的值同样按 `true` 处理**）；**独占测试集群必须显式设 `false`** 才放宽为 T2R 先备份后执行。
    - `remediation.write_timeout`：apply.py 写命令/快照的远端执行读超时（秒），缺省 `180`。排查脚本的默认读超时是 `connect_timeout+5`（15s），对 `kubectl delete pod`（优雅等待 30s）这类长写命令会误报失败——写通道单独放大。
    - `transfer.allowed_targets`：**必填**，远端允许写入的绝对路径前缀列表（未配置则拒绝所有上传；模板示例为 `/root/`）；file 通道按此收敛，平台无关。上传文件大小不设上限。
-   - `remediation.write_whitelist`：可选，按通道（kubectl/node/db）**整体覆盖**内置写命令白名单（结构化声明条目，非正则；kubectl 条目 `{verb, kind, tier[, sub][, flags]}`、node 条目 `{cmd, tier[, subs]}`、db 条目 `{keyword, tier}`，字段语义见 `scripts/apply.py` 文件头 docstring）。kubectl 条目的 `verb` 与实际命令严格比对（登记 `{verb: delete}` 不会放行 patch/expose 等同形状命令）。T3 反模式（控制面 namespace 删除、`--all` 批量删除、`rm -r`、`DROP DATABASE`/GRANT/REVOKE 等）由脚本内置结构判断兜底拒绝，config 覆盖不影响。
+   - `remediation.write_whitelist`：可选，按通道（kubectl/node/db）**整体覆盖**内置写命令白名单（结构化声明条目，非正则；kubectl 条目 `{verb, kind, tier[, sub][, flags]}`、node 条目 `{cmd, tier[, subs]}`、db 条目 `{keyword, tier}`，字段语义见 `scripts/apply.py` 文件头 docstring）。
+     - kubectl 条目的 `verb` 与实际命令严格比对（登记 `{verb: delete}` 不会放行 patch/expose 等同形状命令）。
+     - T3 反模式（控制面 namespace 删除、`--all` 批量删除、`rm -r`、`DROP DATABASE`/GRANT/REVOKE 等）由脚本内置结构判断兜底拒绝，config 覆盖不影响。
 3. **跳板机不写密码**，认证靠 SSH 公钥免密，用 `scripts/setup_ssh.py` 一键配置（**幂等，可重复运行**；传输用 Paramiko，无需本机 OpenSSH / `~/.ssh/config`）。**例外**：仅 host 通道连非集群机器时，在 `conn.sshpassword` 写共享密码列表（该文件不入库）：
    - `python3 scripts/setup_ssh.py local`：本机 → 跳板机。生成个人密钥（若无，cryptography 生成 OpenSSH 格式）、把公钥**追加**到跳板机 `authorized_keys`。首次以「建立免密」提示输入一次跳板机密码（仅交互终端）。若服务端在认证前不发 SSH banner，单独报 `status=SSH_BANNER_FAILED`，不会误报需输密码。
    - `python3 scripts/setup_ssh.py bastion`：跳板机 → 节点。在跳板机上确保共用密钥存在，并把其公钥**追加**到各节点（缺省用 `kubectl` 自动发现，或 `--nodes <ip...>` 指定）。
    - `python3 scripts/setup_ssh.py status`：体检当前免密状态（本机密钥 / 到跳板机 / 到节点）。
    - `python3 scripts/setup_ssh.py trust-host --fingerprint <新指纹>`：跳板机重装/迁移导致主机密钥变更后，人工核实新指纹并显式更新信任锚点；指纹须与服务端实时密钥严格相等，脚本绝不自动接受变更，也不改写用户 `~/.ssh/known_hosts`（唯一例外是用户本人显式执行 `clear-known-hosts --confirm`，且只删指定 host 的条目）。
-   - `python3 scripts/setup_ssh.py re-enroll --fingerprint <新指纹>`：**已带外核实**指纹后，一条命令完成「清理该 host 双库旧条目（备份）→ 更新信任锚点 → 交互终端输入一次密码 → 幂等注入公钥 → 验证免密」。旧指纹即便仍留在系统 `known_hosts` 也会在指纹核实通过后自动清理（精确匹配该 host、删前备份），成功后只打印一行 `status=REENROLLED ... success`；失败才回显子步骤诊断。等价于依次跑 `clear-known-hosts`、`trust-host` 与 `local`，但不用手动衔接；核实指纹这一步不可省略，工具不会自动接受新的主机身份。
+   - `python3 scripts/setup_ssh.py re-enroll --fingerprint <新指纹>`：**已带外核实**指纹后，一条命令完成「清理该 host 双库旧条目（备份）→ 更新信任锚点 → 交互终端输入一次密码 → 幂等注入公钥 → 验证免密」。
+     - 旧指纹即便仍留在系统 `known_hosts` 也会在指纹核实通过后自动清理（精确匹配该 host、删前备份），成功后只打印一行 `status=REENROLLED ... success`；失败才回显子步骤诊断。
+     - 等价于依次跑 `clear-known-hosts`、`trust-host` 与 `local`，但不用手动衔接；核实指纹这一步不可省略，工具不会自动接受新的主机身份。
    - `python3 scripts/setup_ssh.py clear-known-hosts --host user@host[:port] [--dry-run] [--confirm]`：按 host **精确**清理用户 `~/.ssh/known_hosts` 与 skill 缓存中该主机的旧条目（同时支持非 22 端口的 `[host]:port` 写法）。默认只输出计划，必须显式 `--confirm` 才写盘，删前自动备份到 skill 缓存的 `backups/`。不做子串匹配、不碰其他主机、不支持批量清空。
    - `python3 scripts/setup_ssh.py reinstall [--dry-run] [--confirm]`：**对端重装后**一条命令重建信任与免密：清理该 host 双库旧条目（备份）→ 以服务端当前指纹自动重新锚定 → 输一次密码注入公钥并验证。**不核对指纹**（指纹仅打印留档）——与 `re-enroll` 相比主动放弃带外核实这道 MITM 防线，仅在能确认对端合法时使用。默认 dry-run，必须显式 `--confirm` 才写盘。
    - `python3 scripts/setup_ssh.py --help`：查看全部子命令（含 `export-bundle` / `import-bundle`）。
@@ -65,7 +71,9 @@
 - 密钥**只生成不覆盖**：已存在则跳过；若只有公钥没有私钥，报错退出而不重新生成（避免与已分发公钥失配）。
 - `authorized_keys` **只追加不覆写**：用 `grep -qxF` 按整行去重后再追加；重复运行不产生重复行，也不清掉别人的密钥。
 - **主机密钥校验**（Paramiko）：未知主机按 `accept-new` 接受并记录到 skill 本地缓存 `~/.cache/troubleshooting/known_hosts`；**已存主机密钥变更则拒绝**（`BadHostKeyException`），不静默信任。
-- **合法轮换（跳板机重装/迁移）**：这是信任锚点事件，不是认证失败——脚本只输出一行 `status=HOST_KEY_CHANGED` 与 `重建免密：python3 scripts/setup_ssh.py re-enroll --fingerprint <当前指纹>`，**不会**打印指纹明细与 reinstall 提示，也**不会**提示用户反复输密码。运维带外核实新指纹（云控制台 / VNC / 同事）后本人运行，工具实时取服务端密钥严格比对后原子替换缓存条目，再输一次密码注入公钥；旧指纹仍在系统 `known_hosts` 时会提示本人先 `clear-known-hosts`。`reinstall` 仍作为显式专家命令保留（不默认提示）：放弃带外核实、自动清理该 host 双库旧条目并以当前指纹重新锚定，仅在确认对端合法时用。两者都只动该 `host:port`，不碰其他主机与注释，权限 600。
+- **合法轮换（跳板机重装/迁移）**：这是信任锚点事件，不是认证失败——脚本只输出一行 `status=HOST_KEY_CHANGED` 与 `重建免密：python3 scripts/setup_ssh.py re-enroll --fingerprint <当前指纹>`，**不会**打印指纹明细与 reinstall 提示，也**不会**提示用户反复输密码。
+  - 运维带外核实新指纹（云控制台 / VNC / 同事）后本人运行，工具实时取服务端密钥严格比对后原子替换缓存条目，再输一次密码注入公钥；旧指纹仍在系统 `known_hosts` 时会提示本人先 `clear-known-hosts`。
+  - `reinstall` 仍作为显式专家命令保留（不默认提示）：放弃带外核实、自动清理该 host 双库旧条目并以当前指纹重新锚定，仅在确认对端合法时用。两者都只动该 `host:port`，不碰其他主机与注释，权限 600。
 - **认证前失败与认证失败分离**：服务端接受 TCP 却未发送 SSH banner 时报 `status=SSH_BANNER_FAILED`（`lib.BannerFailure`），与 `NEEDS_MANUAL_AUTH`、`HOST_KEY_CHANGED` 三者互不包含；此时密钥/密码认证尚未发生，工具不会提示输入密码或改信任锚点，只提示在服务端核对 sshd、端口与前端访问控制。
 - 私钥权限 `600`，`~/.ssh` 目录 `700`；本机无需 `~/.ssh/config` 或 ControlMaster，连接在进程内按 target 缓存复用。
 
