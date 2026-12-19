@@ -266,7 +266,7 @@ _ALIAS_CACHE: Dict[tuple, bool] = {}
 # so the stem plus the ``§`` is what makes it a pointer rather than a word.
 DOC_POINTER_RE = re.compile(
     r"(?P<pre>见|详见|参见|参考|详见于|参见自)?[\s《「\"'`(]*"
-    r"(?P<target>(?:[\w./-]+/)?[\w-][\w.-]*\.(?:md|markdown|adoc|rst)|ADR-\d{3,4}"
+    r"(?P<target>(?:[\w./-]+/)?\.?[\w-][\w.-]*\.(?:md|markdown|adoc|rst)|ADR-\d{3,4}"
     r"|(?=[A-Z0-9]+(?:-[A-Z0-9]+){2,}\s*[)\]]?\s*§)[A-Z0-9]+(?:-[A-Z0-9]+)+)"
     r"(?:[\s》」\"'`)]*(?P<sec>§[\w.]+|#[\w-]+))?")
 # Placeholders / generic references are not real paths.
@@ -320,7 +320,8 @@ LINE_COMMENT = {
     "tex": "%",
 }
 BLOCK_COMMENT = {"go", "ts", "tsx", "js", "jsx", "mjs", "cjs",
-                 "java", "c", "cpp", "h", "cs", "swift", "rs", "scala", "kt", "m"}
+                 "java", "c", "cpp", "h", "cs", "swift", "rs", "scala", "kt", "m",
+                 "sql"}  # MySQL / PostgreSQL also accept /* */ beside --
 HTML_LIKE = {"html", "htm", "xml", "vue"}
 # Shell dialects get quote masking in _comment_text: '#' inside quotes is
 # content, not a comment start.
@@ -485,8 +486,12 @@ def _comment_text(code_line: str, ext: str) -> str:
             parts.append(m.group(1))
         return "\n".join(parts)
 
-    # block comment content first
-    blk = _strip_block(line)
+    # Block comment content first, only for languages that have ``/* */``.
+    # The extractor must not guess the syntax from the content: a YAML /
+    # shell / TOML glob such as ``**/*.md`` contains ``/*`` and would be read
+    # as a block comment — and the line would be rewritten around it — in a
+    # language that has no block comments at all.
+    blk = _strip_block(line) if ext in BLOCK_COMMENT else ""
     if blk:
         parts.append(blk)
         line = re.sub(r"/\*.*?\*/", " ", line)
@@ -1129,6 +1134,10 @@ def _dangling_targets(text: str, path: str, git_root: Optional[str]):
         if GLOB_TARGET_RE.search(target) or (
                 m.start("target") > 0 and text[m.start("target") - 1] == "*") or (
                 m.start("target") > 1 and text[m.start("target") - 2:m.start("target")] == "*."):
+            continue
+        # ``<报告基名>.landing-plan.md``: the regex starts at the dot after the
+        # placeholder closes, so the target is the template tail, not a file.
+        if m.start("target") > 0 and text[m.start("target") - 1] == ">":
             continue
         status, detail = _resolve_pointer(target, path, git_root)
         if status == RES_OK:

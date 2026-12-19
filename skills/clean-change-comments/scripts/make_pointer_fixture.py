@@ -147,9 +147,15 @@ def build(dest):
       "见 expected/*.audit-report.md。\n"                 # glob target -> skipped (nothing to resolve)
       "见 out/dirty.evidence.md。\n"                      # dotted stem under out/ -> generated artifact, silent
       "见 docs/multi.part.md §1。\n"                      # dotted stem under docs/ -> OK with section check
+      "文件名 `<报告基名>.landing-plan.md`，与报告同目录。\n"  # placeholder template tail after '>' -> skipped
       )
     w(repo, "internal/narr.md", "# N\n\n字段对齐 docs/schemas.md。\n原来是 X，之前用 Y。\n")
-    w(repo, "charts/values.yaml", "# values\n# 原来是 X\n")
+    w(repo, "charts/values.yaml",
+      "# values\n"
+      "# 原来是 X\n"
+      'skip_paths: ["**/*.md", "**/*.txt"]\n'          # glob contains '/*' but yaml has no block comment -> silent
+      'glob_note: ["**/*.md"]  # v24 新增\n'           # glob + real '#' comment -> only the comment is read
+      '# 见 .hidden-notes.md\n')                       # leading-dot file name is extracted whole -> dangling
     # Python: the tokenizer separates real comments from '#' inside string
     # literals, and docstrings (documentation inside the code) from one-line
     # string values. Docstrings get error-level markers and pointer checks,
