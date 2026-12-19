@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Report which statements in the pointer resolver never run under a fixture.
 
-The resolver has half a dozen functions with many small branches, and a
-regression fixture built from "shapes I already know" keeps missing the
-ones nobody thought of. A branch that never executes is where the next
-silent bug lives: a crash, a wrong label, an exemption that swallows a
-real pointer. This tool answers "what did the fixture NOT reach" so the
-next sample has a target instead of a guess.
+The resolver has half a dozen functions with many small branches. A
+fixture written from the shapes its author already knows does not reach
+the other branches, and an unreached branch can hold a crash, a wrong
+label or an exemption that swallows a real pointer without any test
+showing it. This tool answers "what did the fixture NOT reach", so a
+missing sample has a target instead of a guess.
 
 Usage:
     pointer_coverage.py <fixture-root> [<fixture-root> ...]

@@ -182,7 +182,7 @@ python scripts/detect_change_narrative.py <文件或目录> --diff [BASE]
   - 同一行既有变更叙述又指向已消失的文件时，指针类命中替换措辞类命中——一行只报最该处理的那条。
   - 覆盖边界：引用**外部仓库**的示例路径（`docs/api.md`、`google/design.md` 这类来自其他项目的样例）与本仓真死链在词法上不可区分，脚本照常标记，由人工复核判定；「目录不存在」不是可用的区分判据——真死链同样可能连目录一起消失。
   - 覆盖范围：全量模式与 `--diff` 模式都跑；删除文档后新代码仍引用旧文档的场景，`--diff` 即可召回。
-- **指针回归（改解析器必跑）**：任何对 `_resolve_pointer`、`_destination_unreachable`、`DOC_POINTER_RE`、`DANGLING_*_RE`、`HISTORICAL_POINTER_RE`、`DESTINATION_RE` 的改动，按下面三步走，不手搭 fixture。手搭的 fixture 只能覆盖「已经想到的形态」，每一轮静默退化（`re.I` 整类豁免、ADR 文件存活时 `NameError`、子目录删除记录漏查）都出在没想到的那一支。
+- **指针回归（改解析器必跑）**：任何对 `_resolve_pointer`、`_destination_unreachable`、`DOC_POINTER_RE`、`DANGLING_*_RE`、`HISTORICAL_POINTER_RE`、`DESTINATION_RE` 的改动，按下面三步走（`make_pointer_fixture.py` 与 `pointer_coverage.py` 是回归工具而非一次性测试件，随 skill 分发）。不手搭 fixture：手搭的 fixture 只能覆盖「已经想到的形态」，没写进样本的分支永远不执行，其中的崩溃 / 误标 / 整类豁免就不会被发现；覆盖率门禁负责把这类分支列出来。
   1. **生成**：`python3 scripts/make_pointer_fixture.py /tmp/tests-<skill-name>` 产出 `repo/`（git 仓，含删除历史）、`sibling/`（跨仓）、`nogit/`（无 git 目录）三个根，每个用例都配「文件存在 / 不存在」两种真值。fixture 文件名不用单字母、`xxx`、`yyy`——占位符正则会把它们整条豁免，检查永远跑不到。
   2. **扫描对照**：`detect_change_narrative.py --json --repo-root <sibling> --external-map governance=<repo>/external/governance -- <repo>`，逐条核对 label 与 level；再跑 `--diff` 模式（`git add -N` 后 `--diff --json -- .`，`--repo-root` 须在 `--` 之前）确认行号与全量一致；原有变更叙述 / 日期标注通道命中数不变。
   3. **覆盖率门禁**：`python3 scripts/pointer_coverage.py <repo> <nogit> --repo-root <sibling> --external-map governance=<repo>/external/governance --threshold 20`（多个根一次追踪，非 git 根自动不套 `--repo-root`）。参考基线 16 条未执行语句，已逐条定性：防御守卫（正则入口不可达）、锚点残留的双重守卫、缓存 miss 路径、需 mock 的 git / IO 失败分支、以及抽取层尚不产出的两种形态（裸别名 `R5`、裸章节 `§3`）。**数字从 16 跳升 = 某条分支丢了样本，不是代码变差；先看新增的是哪一行再决定补样本还是改代码。**改动前后数字写进 commit message。
