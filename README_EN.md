@@ -41,11 +41,12 @@ All skills in this repository. Click links for full documentation.
 5. **Self-contained description**: `description` should reinforce this skill's own responsibilities ("this skill does X / does not cover Y"), not be written as a comparison against a specific sibling skill (e.g. "differences from X: ..."). Express boundaries with self-contained wording such as "does not cover ..." / "does not do ...", avoiding naming other skills.
 
 6. **Single source of truth for mutable data**: when a skill owns runtime-written data (knowledge bases, hit-telemetry logs, etc.), the repository is the only source of truth; the corresponding paths in the installed copy must be symlinks into the repository, never independent copies — otherwise runtime writes land only in the copy and never reach the repository. When syncing the installed copy, sync static code only (SKILL.md / scripts / references), skip symlinks, and never overwrite a symlink back into a real directory.
+7. **Body text describes the present only**: skill body text (SKILL.md / references / templates / script comments) describes current rules and logic, organized by topic — never accumulated in modification order. Do not write version narratives (`v12+` / `since vX`), change narration (`added` / `previously` / `changed to` / `no longer`), incident post-mortems (`in a real run ...`), post-fix bug stories (`regression guard`), or internal iteration IDs (`E5-1` / `A2`). That history and rationale belongs in commit messages. Test: to a first-time reader, every sentence in the body should state "how it works now", not "what changed relative to the past".
 
 ### Adding a New Skill
 
 1. Create directory `skills/<skill-name>/`
-2. Write `SKILL.md` (following the 6 rules above)
+2. Write `SKILL.md` (following the 7 rules above)
 3. Generate ephemeral tests per "Testing Convention" and run them green (test files are **not committed**)
 4. Update the Skills index table in this file
 5. Before committing, verify it passes the skill-creator validator

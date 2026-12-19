@@ -11,8 +11,8 @@ aliases/envs，兼容旧 topics）权重 3 + 正文权重 1，大小写不敏感
 命中行 hit= 标注来源（fm/body/fm+body/2gram）；无命中额外给 hint 提示换别名重试。
 **集成契约**：本 CLI 是跨 skill 唯一检索入口（消费方 troubleshooting/scripts/knowledge.py
 薄委托到此处），输出行格式与 `status=NO_KNOWLEDGE_HIT` 属集成契约，变更须同步
-consumer-contract.md 与契约冒烟测试。禁止消费方复刻打分实现（2026-11-24 实测：
-复刻版缺词边界防护已漂移，且绕过命中遥测）。
+consumer-contract.md 与契约冒烟测试。禁止消费方复刻打分实现（复刻版会缺词边界防护而漂移，
+且绕过命中遥测）。
 命中遥测：CLI 检索默认追加一行 JSON 到 <root>/.usage-log.jsonl（ts/query/scope/hits），
 供「复核按命中触发」统计（被命中过的条目 / 无命中查询=场景缺口信号）；写入失败只
 warn 不影响检索；查重场景加 --no-log 避免污染使用统计。
