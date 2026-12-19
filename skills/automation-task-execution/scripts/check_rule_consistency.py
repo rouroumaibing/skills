@@ -302,6 +302,31 @@ def check(skill_dir: str) -> List[Finding]:
             evidence=[],
         ))
 
+    # Generic duplicate-paragraph detection. The `unique` flag above only
+    # covers patterns registered in RULES; a whole paragraph pasted twice
+    # (a double-applied patch) matches no rule, so it is checked here for
+    # every document. Threshold is long enough that short structural lines
+    # (table separators, list bullets) never trip it.
+    DUP_LINE_MIN_CHARS = 80
+    for d, text in texts.items():
+        if not text:
+            continue
+        seen: Dict[str, int] = {}
+        for lineno, line in enumerate(text.split("\n"), start=1):
+            s = line.strip()
+            if len(s) < DUP_LINE_MIN_CHARS:
+                continue
+            seen.setdefault(s, []).append(lineno)
+        for s, linenos in sorted(seen.items(), key=lambda kv: kv[1][0]):
+            if len(linenos) > 1:
+                findings.append(Finding(
+                    rule="重复段",
+                    severity="中",
+                    detail=(f"`{d}` 第 {'、'.join(str(n) for n in linenos)} 行内容完全相同"
+                            f"（{len(s)} 字符），可能是补丁被重复应用"),
+                    evidence=[s[:80] + ("…" if len(s) > 80 else "")],
+                ))
+
     for rule in RULES:
         per_doc = {d: collect_values(texts[d], rule) for d in rule.docs}
 
