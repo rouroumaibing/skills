@@ -266,7 +266,7 @@ _ALIAS_CACHE: Dict[tuple, bool] = {}
 # so the stem plus the ``§`` is what makes it a pointer rather than a word.
 DOC_POINTER_RE = re.compile(
     r"(?P<pre>见|详见|参见|参考|详见于|参见自)?[\s《「\"'`(]*"
-    r"(?P<target>(?:[\w./-]+/)?[\w-]+\.(?:md|markdown|adoc|rst)|ADR-\d{3,4}"
+    r"(?P<target>(?:[\w./-]+/)?[\w-][\w.-]*\.(?:md|markdown|adoc|rst)|ADR-\d{3,4}"
     r"|(?=[A-Z0-9]+(?:-[A-Z0-9]+){2,}\s*[)\]]?\s*§)[A-Z0-9]+(?:-[A-Z0-9]+)+)"
     r"(?:[\s》」\"'`)]*(?P<sec>§[\w.]+|#[\w-]+))?")
 # Placeholders / generic references are not real paths.
@@ -287,13 +287,15 @@ DANGLING_PLACEHOLDER_RE = re.compile(
 # after the skill runs (outputs/, NN-prefixed deliverables, UPPER_CASE design
 # docs, docsify sidebars). They are not dangling — they are forward refs.
 DANGLING_GENERATED_RE = re.compile(
-    r"^(outputs?|output|reports?|artifacts?|dist|build|target|tmp|\.cache)/"
+    r"^(outputs?|output|reports?|artifacts?|dist|build|target|tmp|out|\.cache)/"
     r"|^[0-9]{2}-[\w-]+\.md$"          # 00-index.md / 03-jobs-from-sites.md
     # Only a single upper-case word is a generated artifact name. A hyphenated
     # upper-case stem (DESIGN-SPEC.md, CONSOLE-UI-ROADMAP.md) is a document
     # name and must be resolved like any pointer.
     r"|^[A-Z][A-Z0-9]{2,}\.md$"         # DESIGN.md / REVIEW.md / STATUS.md
     r"|^_sidebar\.md$|^index\.md$")
+# Glob characters in a target make it a pattern (``docs/*.md``), not a pointer.
+GLOB_TARGET_RE = re.compile(r"[*?\[]")
 # section headings under which pointers are history by definition
 DANGLING_EXEMPT_HEADINGS = re.compile(
     r"^(变更历史|变更记录|修订记录|修订历史|Changelog|CHANGELOG|History|历史记录|决策记录|ADR|Architecture Decision)", re.I)
@@ -320,6 +322,9 @@ LINE_COMMENT = {
 BLOCK_COMMENT = {"go", "ts", "tsx", "js", "jsx", "mjs", "cjs",
                  "java", "c", "cpp", "h", "cs", "swift", "rs", "scala", "kt", "m"}
 HTML_LIKE = {"html", "htm", "xml", "vue"}
+# Shell dialects get quote masking in _comment_text: '#' inside quotes is
+# content, not a comment start.
+SHELL_EXTS = {"sh", "bash"}
 
 # Makefiles are matched by filename (they usually have no extension), not by
 # extension. They use "#" comments, same as shell.
@@ -415,12 +420,62 @@ def _py_tokens(lines: List[str]):
     return comments, docs
 
 
+def _sh_quote_mask(line: str) -> str:
+    """Mask string-literal content in a shell line so ``#`` inside quotes is
+    not taken as a comment start.
+
+    Tracks ``"..."`` and ``'...'`` pairs and backslash escapes. Single quotes
+    in POSIX shell do not honour backslash escapes, so the backslash rule only
+    applies inside double quotes. Returns the line with quoted content replaced
+    by ``x`` characters of the same length (same offsets). An unterminated quote
+    leaves the rest of the line masked: a ``#`` there is not a comment either,
+    so masking is the safe side.
+    """
+    out: List[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                out.append("x"); out.append("x")
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+                out.append(ch)
+            else:
+                out.append("x")
+        elif quote == "'":
+            if ch == "'":
+                quote = None
+                out.append(ch)
+            else:
+                out.append("x")
+        else:
+            if ch == '"' or ch == "'":
+                quote = ch
+                out.append(ch)
+            elif ch == "\\" and i + 1 < n:
+                out.append(ch); out.append(line[i + 1])
+                i += 2
+                continue
+            else:
+                out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _comment_text(code_line: str, ext: str) -> str:
     """Best-effort extraction of comment text from a code line.
 
     Returns the concatenated comment portions; empty string if none found.
     Not string-literal aware — good enough for flagging, since every hit is
-    reviewed by a human.
+    reviewed by a human. Shell (sh / bash) is the one exception: there a ``#``
+    inside quotes is common (``echo "# not a comment"``) and the line-level
+    extractor would report the quoted tail as a comment, so quotes are masked
+    first by :func:`_sh_quote_mask`.
     """
     line = code_line
     parts: List[str] = []
@@ -441,13 +496,18 @@ def _comment_text(code_line: str, ext: str) -> str:
         # avoid treating "://" / "http://" / "file://" as a comment start
         # by temporarily masking url-like sequences
         masked = re.sub(r"(https?|file)://", lambda m: m.group(0).replace("//", "§§"), line)
+        if ext in SHELL_EXTS:
+            masked = _sh_quote_mask(masked)
         idx = masked.find(marker)
-        if idx != -1:
-            # ensure not inside a word for '#' style (e.g. "#" in "foo#bar")
+        while idx != -1:
+            # ensure not inside a word for '#' style (e.g. "#" in "foo#bar");
+            # a '#' glued to a word is not a comment start, but a later one
+            # on the same line may be — keep looking.
             if marker == "#" and idx > 0 and (line[idx - 1].isalnum() or line[idx - 1] == "_"):
-                pass
-            else:
-                parts.append(line[idx + len(marker):])
+                idx = masked.find(marker, idx + 1)
+                continue
+            parts.append(line[idx + len(marker):])
+            break
 
     return "\n".join(p.strip() for p in parts if p.strip())
 
@@ -1061,6 +1121,14 @@ def _dangling_targets(text: str, path: str, git_root: Optional[str]):
         if target.startswith("/") or (m.start("target") > 0 and text[m.start("target") - 1] == "/"):
             continue
         if DANGLING_PLACEHOLDER_RE.match(target) or DANGLING_GENERATED_RE.match(target):
+            continue
+        # A glob (``docs/*.md``) names a family of files, not one file; there is
+        # nothing to resolve and every member would have to be checked. The
+        # regex drops a ``*/`` directory segment, so a glob remnant is also
+        # detected by the character right before the target.
+        if GLOB_TARGET_RE.search(target) or (
+                m.start("target") > 0 and text[m.start("target") - 1] == "*") or (
+                m.start("target") > 1 and text[m.start("target") - 2:m.start("target")] == "*."):
             continue
         status, detail = _resolve_pointer(target, path, git_root)
         if status == RES_OK:

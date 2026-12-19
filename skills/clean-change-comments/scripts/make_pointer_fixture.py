@@ -47,6 +47,7 @@ def build(dest):
     w(repo, "shared/ACCOUNT-PERMISSION-MODEL.md", "# Account\n\n## 14. Perms\n")
     w(repo, "shared/DESIGN-SPEC.md", "# Spec\n\n## 3. Real\n\n## 12. Decisions\n")
     w(repo, "docs/with-sections.md", "# Doc\n\n## 8.x P2\n\n## 12. Decisions\n")
+    w(repo, "docs/multi.part.md", "# Multi\n\n## 1. Part\n")
     w(repo, "sub/invariants.md", "# Invariants\n\n## 1. First\n")
     w(repo, "deep/ACCOUNT-STORAGE-MODEL.md", "# Storage\n\n## 2. Layout\n")
     w(repo, "stale/dir/DRIFTED-FILE.md", "# Drifted\n")
@@ -143,6 +144,9 @@ def build(dest):
       "见 https://example.com/x.md。\n"                   # URL -> L982
       "见 <placeholder>.md。\n"                           # placeholder -> L986
       "见 SUMMARY.md。\n"                                 # generated-artifact name -> L988
+      "见 expected/*.audit-report.md。\n"                 # glob target -> skipped (nothing to resolve)
+      "见 out/dirty.evidence.md。\n"                      # dotted stem under out/ -> generated artifact, silent
+      "见 docs/multi.part.md §1。\n"                      # dotted stem under docs/ -> OK with section check
       )
     w(repo, "internal/narr.md", "# N\n\n字段对齐 docs/schemas.md。\n原来是 X，之前用 Y。\n")
     w(repo, "charts/values.yaml", "# values\n# 原来是 X\n")
@@ -161,6 +165,16 @@ def build(dest):
       'X = "# inside a string value v14 新增"\n'                 # string value, not a comment -> silent
       'Y = "single-line string v15 新增"\n'                       # not a docstring, no # -> silent
       'W = "a # b"  # v16 新增 after a string containing #\n')    # real comment after '#' in a string -> full text
+    # Shell: quotes are masked so '#' inside "..." / '...' is not a comment.
+    w(repo, "internal/deploy.sh",
+      'X="v17 新增"\n'                                 # no '#' outside quotes -> silent
+      'echo "# v18 新增"\n'                             # '#' inside double quotes -> silent
+      "echo '# v19 新增'\n"                            # '#' inside single quotes -> silent
+      'echo "a # b"  # v20 新增\n'                      # real comment after a quoted '#' -> error
+      'echo "unterminated # v21 新增\n'                 # unterminated quote masks the rest -> silent
+      'echo foo#bar # v22 新增\n'                      # word-'#' skipped, later real comment -> error
+      '# v23 新增\n'                                   # plain comment -> error
+      'echo "done"  # 见 out/dirty.evidence.md\n')     # dotted-stem pointer inside a real comment -> OK
 
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "add")
