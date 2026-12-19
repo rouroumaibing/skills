@@ -304,8 +304,8 @@ def self_test():
         rc13 = run(gov("g13", redlines={"thresholds": {"coverage": "high"}}, report=good))
         assert rc13 == NOT_WIRED, "expected 42 (non-numeric threshold), got %d" % rc13
 
-        # ---- v10 加固场景 ----
-        # 场景14：coverage 为 NaN -> 42（v10 前 NaN < 80 为假 -> PASS）
+        # ---- fail-closed 输入校验场景 ----
+        # 场景14：coverage 为 NaN -> 42（NaN 与阈值比较恒为假，不设防会 PASS）
         d14 = os.path.join(tmp, "g14")
         os.makedirs(os.path.join(d14, ".workflow"), exist_ok=True)
         with open(os.path.join(d14, ".workflow", "ci-report.json"), "w") as f:
@@ -316,7 +316,7 @@ def self_test():
         rc14 = run(d14)
         assert rc14 == NOT_WIRED, "expected 42 (NaN coverage), got %d" % rc14
 
-        # 场景15：--governance-dir 参数生效（v10 前被忽略）：
+        # 场景15：--governance-dir 参数生效（不得被忽略）：
         # 无环境变量、只传参数，thresholds 里声明了 coverage 但 metric 缺失 -> 42
         rc15 = run(gov("g15", redlines={"thresholds": {"coverage": 80}}, report=good))
         assert rc15 == NOT_WIRED, \

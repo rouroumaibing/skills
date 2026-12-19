@@ -39,7 +39,7 @@ REDLINES = os.path.join(GOVERNANCE_DIR, "redlines.yaml")
 ALLOWED_EXT = {".md", ".json", ".yaml", ".yml", ".txt", ".csv"}
 VIOLATION = 1
 OK = 0
-# v13：匹配按目录前缀（见 under()），glob 元字符不会按 glob 解释——出现即提示，
+# 匹配按目录前缀（见 under()），glob 元字符不会按 glob 解释——出现即提示，
 # 避免把 "docs/**" 当成"匹配 docs/ 下所有文件"而实际什么都不匹配（漏检）。
 GLOB_CHARS = set("*?[")
 

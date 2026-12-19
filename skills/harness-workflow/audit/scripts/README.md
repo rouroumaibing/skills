@@ -137,10 +137,10 @@
    xit/xdescribe/xcontext、@Disabled、@Ignore（java/kotlin）、[Ignore（C#）、
    #[ignore（rust）、unittest.skip 等（新增跳过标记一律违规——删除标记不算）；
 2. 吞异常的空捕获：`except ...: pass / ...`（单行 + 相邻两行形态——black/ruff
-   格式化会把单行拆成两行，v12 起两行形态可检出）、`contextlib.suppress(...)`、
+   格式化会把单行拆成两行，两行形态亦可检出）、`contextlib.suppress(...)`、
    `catch (...) {}` 等；
 3. 空断言凑数：`assert True` / `assertTrue(true)` / `expect(true).toBe(true)` 等；
-4. flaky 信号（v14，R-VER-009，**仅测试路径**——路径含 test/spec/e2e，不区分大小写）：
+4. flaky 信号（R-VER-009，**仅测试路径**——路径含 test/spec/e2e，不区分大小写）：
    `sleep(` 凑等待、`@flaky` / `@pytest.mark.flaky` / `reruns=` /
    `jest.retryTimes` / `.retries(n)` / `@Retry` 等重跑配置。业务代码的合法
    sleep（限流/退避）不受影响。命中意味着 agent 被训练成"重跑碰运气而不是
@@ -152,15 +152,15 @@
   命中即违规。两者损坏 → 退出 42。
 - `*.md/*.txt/*.rst` 散文豁免（与 risk_floor_check 同口径）。
 
-diff 解析（fail-closed，v10 加固）：
+diff 解析（fail-closed）：
 - 文件头只在 hunk 外识别；hunk 内以 `+` 开头的行（含内容本身以 `++` 开头的新增
-  行，如 `+++it.skip(...)`）一律按新增内容扫描，不再被误当文件头（防伪文件头
+  行，如 `+++it.skip(...)`）一律按新增内容扫描，不当文件头处理（防伪文件头
   劫持）；
 - 兼容 `noprefix` / `mnemonicPrefix` / `quotepath` 八进制转义 / `/dev/null`；
 - `changes.json` 列出的文件在 diff 中完全无归属 → 退出 42。
 
-注释行处理（v13 对齐保守方向）：`except` 头行与空体行（pass/...）之间，可夹
-**至多一行注释**（新增或上下文注释），v13 起统一**检出**（方向保守）；不靠
+注释行处理（方向保守）：`except` 头行与空体行（pass/...）之间，可夹
+**至多一行注释**（新增或上下文注释），一律**检出**；不靠
 人审。
 
 已知盲区（正则不可检出，靠人审；报告须注明"机器推算仅供参考"）：

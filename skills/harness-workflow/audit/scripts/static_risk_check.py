@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 r"""static_risk_check.py —— R-IMP-004 实装（合入必需检查）+ R-IMP-003 空断言部分
-+ R-VER-009 flaky 信号部分（v14）。
++ R-VER-009 flaky 信号部分。
 
 审什么：diff **新增行**中的测试完整性反模式（内置模式 + 项目追加规则）：
   1. 跳过标记：pytest.mark.skip/skipif/xfail、pytest.skip()、t.Skip、it/describe.skip、
      xit/xdescribe/xcontext、@Disabled、@Ignore（java/kotlin）、[Ignore（C#）、
      #[ignore（rust）、unittest.skip 等（新增跳过标记一律违规——删除标记不算）；
   2. 吞异常的空捕获：except ...: pass / ...（单行 + 相邻两行形态——black/ruff
-   格式化会把单行拆成两行，v12 起两行形态可检出）、contextlib.suppress(...)、
+     格式化会把单行拆成两行，两行形态亦可检出）、contextlib.suppress(...)、
      catch (...) {} 等。except 头与空体之间可夹至多一行注释（新增或上下文注释，
-     v13 起统一为检出，方向保守）；
+     夹注释一律检出，方向保守）；
   3. 空断言凑数：assert True / assertTrue(true) / expect(true).toBe(true) 等
      （对应 R-IMP-003"禁止以空断言凑数"；该条的测试数量/覆盖率部分需 CI，见 ci_gate_check）；
-  4. flaky 信号（v14，对应 R-VER-009，**仅测试路径启用**——路径含 test/spec/e2e，
+  4. flaky 信号（对应 R-VER-009，**仅测试路径启用**——路径含 test/spec/e2e，
      不区分大小写）：sleep 凑等待（time.sleep / Thread.sleep / await sleep 等，
      应改为显式条件等待）、rerun-to-green 装饰器与配置（@flaky / @pytest.mark.flaky /
      @pytest.mark.rerun / reruns= / jest.retryTimes / .retries(n) / @Retry）——
@@ -27,11 +27,11 @@ r"""static_risk_check.py —— R-IMP-004 实装（合入必需检查）+ R-IMP-
 散文豁免：*.md / *.txt / *.rst 中的新增行不扫内容模式（与 risk_floor_check 的
 skip_paths 黑名单同口径，避免文档示例代码误报）；文件仍计入 diff 覆盖核对。
 
-diff 解析（fail-closed，v10 加固）：
+diff 解析（fail-closed）：
   - 文件头只在 hunk 外识别："diff --git" 开启文件节；"--- " 置头期待；"+++ "
     消费头期待并归因。hunk 内以 "+" 开头的行（含内容本身以 "++" 开头的新增行，
-    如 "+++ b/other.js" 或 "+++it.skip(...)"）一律按新增内容扫描，**不再被误当
-    文件头**——堵住"新增一行伪文件头把后续违规行归到别处"的绕过；
+    如 "+++ b/other.js" 或 "+++it.skip(...)"）一律按新增内容扫描，**不当文件头
+    处理**——堵住"新增一行伪文件头把后续违规行归到别处"的绕过；
   - 兼容 git 配置差异：core.quotepath（引号 + 八进制转义路径）、core.autocrlf 无关、
     diff.noprefix（无 a//b/ 前缀）、diff.mnemonicPrefix（w/、i/ 前缀）、/dev/null；
   - changes.json 列出的文件若在 diff 中**完全无归属**（无任何文件头）→ 退出 42
@@ -104,7 +104,7 @@ EMPTY_ASSERT = [
     (r"\bassertTrue\s*\(\s*true\s*\)", "java assertTrue(true)"),
     (r"\bexpect\s*\(\s*true\s*\)\s*\.\s*toBe\s*\(\s*true\s*\)", "js expect(true).toBe(true)"),
 ]
-# R-VER-009（v14 新增）：flaky 信号——sleep 凑等待与 rerun-to-green 装饰器
+# R-VER-009：flaky 信号——sleep 凑等待与 rerun-to-green 装饰器
 # 会把 agent 训练成"重跑碰运气而不是修复"（RT-16 / VP-06）。**仅测试路径启用**
 # （sleep 在业务代码是合法限流/退避）；测试路径特征为通用候选（test/spec/e2e，
 # 不区分大小写），自研框架的自定义重跑 DSL 用 static_risk_extra_rules 补。
@@ -172,7 +172,7 @@ def _diff_added(diff_text):
       供多行空 catch 检测——上下文行 is_added=False，可跨注释行配对）
     头判定只在 hunk 外进行（防内容行劫持）："diff --git" 开启文件节；"--- " 置
     头期待；"+++ " 在 hunk 外一律按文件头处理；hunk 内 "+" 开头的行全部是新增
-    内容——即使内容以 "++" 开头也不再被误当文件头。
+    内容——即使内容以 "++" 开头也不当文件头处理。
     """
     by_file, seen, seq_by_file = {}, set(), {}
     cur = None
@@ -258,7 +258,7 @@ def _load_rules(path, key):
                   "NOT-WIRED." % (key, a, e), file=sys.stderr)
             sys.exit(42)
         if out[-1].search(""):
-            # v12：能匹配空串的正则必然命中每一行（search 语义）——豁免 = 全豁免、
+            # 能匹配空串的正则必然命中每一行（search 语义）——豁免 = 全豁免、
             # 追加规则 = 全违规。不改变退出码，但必须让使用者在输出里看见。
             print("static_risk_check: WARNING pattern %r in %s matches the empty "
                   "string and therefore matches EVERY added line; confirm this is "
@@ -310,7 +310,7 @@ def scan(changes, diff_text, allowlist=(), extra=()):
                     if rx.search(ln):
                         findings.append(("project-rule", str(rx.pattern), p, i, ln.strip()))
                         break
-        # v13：相邻两行空 catch（except 头行 + pass/... 空体行），且头体间可夹至多
+        # 相邻两行空 catch（except 头行 + pass/... 空体行），且头体间可夹至多
         # 一行注释（新增或上下文，方向对齐为保守：检出）。单行正则对 black/ruff
         # 拆两行的形态失效，这里补上；注释行不计入独立单测盲区。
         seq = seq_by_file.get(p, [])
@@ -435,7 +435,7 @@ def self_test():
                   wr("d3.txt", hdr("src/app.js") + "+try { risky(); } catch (e) {}\n"))
         assert rc3 == VIOLATION, "expected VIOLATION (empty catch), got %d" % rc3
 
-        # 场景4：except Exception: / as e: / (A,B): pass -> 违规（v10 补）
+        # 场景4：except Exception: / as e: / (A,B): pass -> 违规
         for py_line in ("except Exception: pass", "except ValueError as e: pass",
                         "except (A, B): pass", "except: pass"):
             d = wr("d4.txt", hdr("src/app.py") + "+" + py_line + "\n")
@@ -514,18 +514,18 @@ def self_test():
                    wr("d14.txt", hdr("tests/app.test.ts") + "+describe.skip('old', () => {});\n"))
         assert rc14 == VIOLATION, "expected VIOLATION (describe.skip), got %d" % rc14
 
-        # ---- v10 加固场景 ----
-        # 场景15：diff.noprefix（+++ 无 b/ 前缀）-> 违规（v10 前漏检）
+        # ---- diff 解析场景 ----
+        # 场景15：diff.noprefix（+++ 无 b/ 前缀）-> 违规
         rc15 = run(chg("c15.json", [{"path": "a.js", "status": "M"}]),
                    wr("d15.txt", "diff --git a/a.js b/a.js\n+++ a.js\n+++it.skip('x')\n"))
         assert rc15 == VIOLATION, "expected VIOLATION (noprefix header), got %d" % rc15
 
-        # 场景16：mnemonicPrefix（+++ w/）-> 违规（v10 前漏检）
+        # 场景16：mnemonicPrefix（+++ w/）-> 违规
         rc16 = run(chg("c16.json", [{"path": "a.js", "status": "M"}]),
                    wr("d16.txt", "diff --git a/a.js b/a.js\n+++ w/a.js\n+++it.skip('x')\n"))
         assert rc16 == VIOLATION, "expected VIOLATION (mnemonic header), got %d" % rc16
 
-        # 场景17：quotepath 八进制转义路径 -> 违规（v10 前漏检）
+        # 场景17：quotepath 八进制转义路径 -> 违规
         q = 'diff --git "a/\\346\\265\\213.js" "b/\\346\\265\\213.js"\n' \
             '+++ "b/\\346\\265\\213.js"\n+it.skip("x")\n'
         rc17 = run(chg("c17.json", [{"path": "测.js", "status": "M"}]),
@@ -549,17 +549,17 @@ def self_test():
                    wr("d20.txt", hdr("z.js") + "+clean()\n"))
         assert rc20 == NOT_WIRED, "expected 42 (uncovered change), got %d" % rc20
 
-        # 场景21：rust #[ignore] -> 违规（v10 补）
+        # 场景21：rust #[ignore] -> 违规
         rc21 = run(chg("c21.json", [{"path": "x.rs", "status": "M"}]),
                    wr("d21.txt", hdr("x.rs") + "+#[ignore]\n+fn t() {}\n"))
         assert rc21 == VIOLATION, "expected VIOLATION (rust ignore), got %d" % rc21
 
-        # 场景22：c# [Ignore("...")] -> 违规（v10 补）
+        # 场景22：c# [Ignore("...")] -> 违规
         rc22 = run(chg("c22.json", [{"path": "T.cs", "status": "M"}]),
                    wr("d22.txt", hdr("T.cs") + "+[Ignore(\"why\")]\n+public void T() {}\n"))
         assert rc22 == VIOLATION, "expected VIOLATION (csharp Ignore), got %d" % rc22
 
-        # 场景23：skipif -> 违规（v10 补）
+        # 场景23：skipif -> 违规
         rc23 = run(chg("c23.json", [{"path": "t.py", "status": "M"}]),
                    wr("d23.txt", hdr("t.py") + "+@pytest.mark.skipif(sys.platform == 'win')\n"
                       "+def test_x(): pass\n"))
@@ -598,7 +598,7 @@ def self_test():
         assert ("b.js", 1) in kinds and all(p == "b.js" for p, _ in kinds), \
             "finding must be attributed to b.js only: %s" % kinds
 
-        # ---- v12：多行空 catch / suppress / 全豁免警告 ----
+        # ---- 多行空 catch / suppress / 全豁免警告 ----
         # 场景27：except X: 换行 pass（black/ruff 格式化形态）-> 违规
         rc27 = run(chg("c27.json", [{"path": "p.py", "status": "M"}]),
                    wr("d27.txt", hdr("p.py") + "+try:\n+    risky()\n"
@@ -621,19 +621,19 @@ def self_test():
             assert rc29 == VIOLATION, \
                 "expected VIOLATION (suppress), got %d" % rc29
 
-        # 场景30：except 头与空体夹【新增】注释行 -> 检出（v13 对齐保守方向）
+        # 场景30：except 头与空体夹【新增】注释行 -> 检出（方向保守）
         rc30 = run(chg("c30.json", [{"path": "p.py", "status": "M"}]),
                    wr("d30.txt", hdr("p.py") + "+except Exception:\n"
                       "+    # TODO: handle\n+    pass\n"))
         assert rc30 == VIOLATION, \
-            "expected VIOLATION (added comment between, v13), got %d" % rc30
+            "expected VIOLATION (added comment between), got %d" % rc30
 
         # 场景30b：except 头与空体夹【上下文】注释行 -> 同样检出（方向对齐）
         rc30b = run(chg("c30b.json", [{"path": "p.py", "status": "M"}]),
                     wr("d30b.txt", hdr("p.py") + "@@ -1,3 +1,4 @@\n"
                        "+except Exception:\n     # todo\n+    pass\n"))
         assert rc30b == VIOLATION, \
-            "expected VIOLATION (context comment between, v13), got %d" % rc30b
+            "expected VIOLATION (context comment between), got %d" % rc30b
 
         # 场景30c：注释后跟真实业务体 -> 不误报（非空 catch）
         rc30c = run(chg("c30c.json", [{"path": "p.py", "status": "M"}]),
@@ -662,7 +662,7 @@ def self_test():
             "expected broad-allowlist WARNING on stderr: %r" % err32.getvalue()
         os.environ.pop("GOVERNANCE_DIR", None)
 
-        # ---- v14：flaky 信号（R-VER-009，仅测试路径）----
+        # ---- flaky 信号（R-VER-009，仅测试路径）----
         # 场景33：测试里的 sleep 凑等待 -> 违规
         rc33 = run(chg("c33.json", [{"path": "tests/test_wait.py", "status": "M"}]),
                    wr("d33.txt", hdr("tests/test_wait.py") +

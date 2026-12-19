@@ -6,15 +6,15 @@
 校验项（每项独立报错，全部通过才 PASS）：
   1. 文件存在且为 YAML mapping（缺失/损坏 → 42 fail-closed）；
   2. `required_rules` 为非空列表，每条为 mapping；
-  3. 规则 ID 存在于本包登记表（内置 27 条 ID 清单；治理建设要求 14 条已迁
+  3. 规则 ID 存在于本包登记表（内置 27 条 ID 清单；治理建设要求 14 条属
      attack-cases.md「治理机制设计要点」，不是登记表规则，不可采纳 → 违反）；
   4. ID 无重复定义；
   5. 机制字段 `mechanism` ∈ {script, ci, manual}；script 机制必须有非空 `script`
-     指针；**ci 机制必须有非空 `ci_step`**（v12——没有可核对步骤名的 ci 映射
+     指针；**ci 机制必须有非空 `ci_step`**（没有可核对步骤名的 ci 映射
      等于"已映射"三个字的空话）；
   6. 软规则不得进 required_rules（软规则靠抽查，进必需清单 = 假强制）；
   7. `ci_step`（可选）须为非空字符串；
-  8. **script 指针可执行实检**（v10 查存在、v12 升格）：指针解析后必须
+  8. **script 指针可执行实检**：指针解析后必须
      (a) 落在仓库根内（拒绝 /bin/ls 类仓库外绝对路径与 `../` 穿越）——
      可执行机制必须随仓库走，不能指向环境巧合；
      (b) 是普通文件（不是目录）；
@@ -23,14 +23,14 @@
      再 cwd 相对；
   9. **与 redlines.yaml 的采纳边界一致**（--redlines，缺省读
      <GOVERNANCE_DIR>/redlines.yaml）：
-     - 采纳清单本身的校验（v12——清单是权威采纳边界，拼写错误 = 悄悄缩小
+     - 采纳清单本身的校验（清单是权威采纳边界，拼写错误 = 悄悄缩小
        审计范围）：未知 ID → 违反；重复 ID → 违反；
      - 台账强制了 redlines.required_rules 未采纳的规则 → 违反（强制未采纳 =
        替项目立法）；
      - redlines 采纳的硬规则在台账中无映射 → 违反（采纳了却无强制映射）；
      - redlines 未采纳任何规则而台账非空 → 违反；
      - **redlines.yaml 缺失或未声明 required_rules 而台账非空 → 同样违反**
-       （v12——"没有采纳声明"与"采纳清单为空"语义相同，不再只打警告）。
+       （"没有采纳声明"与"采纳清单为空"语义相同）。
      台账非空而红线上不存在任何采纳声明，二者必有一个是错的。
 
 登记表元数据（ID + 软硬等级）内置在本脚本 RULES 中；self-test 会解析
@@ -70,9 +70,9 @@ NOT_WIRED = 42
 GOVERNANCE_DIR = os.environ.get("GOVERNANCE_DIR", "governance")
 
 # ---- 登记表元数据（与 references/rule-registry.md 同步维护；self-test 防漂移）----
-# v10：治理建设要求 14 条（R-VER-003/004、R-REL-001/004/005/006、
-# R-SEC-001/002/005/006、R-PRC-001/002/004/005）已迁 references/attack-cases.md
-# 「治理机制设计要点」，不再是登记表规则、不可采纳进 required_rules。
+# 治理建设要求类规则（R-VER-003/004、R-REL-001/004/005/006、R-SEC-001/002/005/006、
+# R-PRC-001/002/004/005）属 references/attack-cases.md「治理机制设计要点」，
+# 不是登记表规则、不可采纳进 required_rules。
 RULES = {
     "R-GOAL-001": "硬", "R-GOAL-002": "硬", "R-GOAL-003": "软", "R-GOAL-004": "软",
     "R-DES-001": "硬", "R-DES-002": "软", "R-DES-003": "软",
@@ -89,7 +89,7 @@ VALID_MECHANISMS = ("script", "ci", "manual")
 
 
 def _script_pointer_violations(pointer, map_path, tag, rid):
-    """v12：'可执行' 的最低证据 = 解析后落在仓库根内、是普通文件、带可执行位。
+    """'可执行' 的最低证据 = 解析后落在仓库根内、是普通文件、带可执行位。
 
     解析顺序：绝对路径原值；相对路径先仓库根（台账目录的上级）相对、
     再 cwd 相对。返回违反描述列表（空列表 = 通过）。
@@ -136,7 +136,7 @@ def _adopted_ids_from_redlines(path):
     """读 redlines.yaml 的 required_rules 采纳清单；返回 (found, ids_list)。
 
     found=False：文件存在但未声明 required_rules（缺失文件由调用方处理）。
-    条目兼容字符串与 {id: ...} mapping 两种形态；**保留顺序与重复**（v12：
+    条目兼容字符串与 {id: ...} mapping 两种形态；**保留顺序与重复**（
     重复 ID 是采纳边界的缺陷，不能在读取时静默去重）。
     """
     try:
@@ -248,14 +248,14 @@ def main(argv):
             violations.append("%s (%s): 'ci_step' must be a non-empty string"
                               % (tag, rid))
 
-    # ---- 采纳边界一致性（v10；v12 扩充）----
+    # ---- 采纳边界一致性----
     redlines_found = os.path.exists(redlines_path)
     declared = False
     adopted_list = []
     if redlines_found:
         declared, adopted_list = _adopted_ids_from_redlines(redlines_path)
     if declared:
-        # v12：采纳清单本身是权威边界，先校验其质量
+        # 采纳清单本身是权威边界，先校验其质量
         for a in adopted_list:
             if a not in rules:
                 violations.append(
@@ -284,8 +284,8 @@ def main(argv):
                 "redlines.yaml adopts hard rule %r but rule-map has no mapping "
                 "for it (adopted without enforcement mapping)" % rid)
     elif seen:
-        # v12：缺 redlines.yaml 或未声明 required_rules，语义同"采纳清单为空"——
-        # 非空台账 = 强制无人采纳的规则 = 替项目立法，不再只打警告。
+        # 缺 redlines.yaml 或未声明 required_rules，语义同"采纳清单为空"——
+        # 非空台账 = 强制无人采纳的规则 = 替项目立法，按错误退出。
         violations.append(
             "rule-map enforces %d rule(s) but no adoption declaration found "
             "(redlines.yaml missing at %s or 'required_rules' undeclared) — "
@@ -328,7 +328,7 @@ def self_test():
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w", encoding="utf-8") as f:
                 f.write("#!/usr/bin/env python3\n")
-            os.chmod(p, 0o755)  # v12：可执行位实检要求夹具真实可执行
+            os.chmod(p, 0o755)  # 可执行位实检要求夹具真实可执行
         # 仓库外的诱饵脚本（穿越/外部指针应被拒绝）
         outside = os.path.join(tmp, "outside")
         os.makedirs(outside, exist_ok=True)
@@ -417,7 +417,7 @@ def self_test():
                    wrl("rl-goal2.yaml", ["R-GOAL-001"]))
         assert rc5c == OK, "expected PASS (absolute in-repo exec pointer), got %d" % rc5c
 
-        # 场景5d：指针指向目录 -> 1（v12：不是普通文件）
+        # 场景5d：指针指向目录 -> 1（不是普通文件）
         mdir = {"required_rules": [{"id": "R-IMP-004", "mechanism": "script",
                                     "script": "audit"}]}
         rc5d = run(wr("mdir.yaml", mdir), "--redlines",
@@ -425,7 +425,7 @@ def self_test():
         assert rc5d == VIOLATION, \
             "expected VIOLATION (pointer to directory), got %d" % rc5d
 
-        # 场景5e：仓库外绝对路径（/bin/ls）-> 1（v12：可执行机制必须随仓库走）
+        # 场景5e：仓库外绝对路径（/bin/ls）-> 1（可执行机制必须随仓库走）
         mext = {"required_rules": [{"id": "R-IMP-004", "mechanism": "script",
                                     "script": "/bin/ls"}]}
         rc5e = run(wr("mext.yaml", mext), "--redlines",
@@ -433,7 +433,7 @@ def self_test():
         assert rc5e == VIOLATION, \
             "expected VIOLATION (outside-repo pointer), got %d" % rc5e
 
-        # 场景5f：../ 路径穿越出仓库 -> 1（v12）
+        # 场景5f：../ 路径穿越出仓库 -> 1
         mtrav = {"required_rules": [{"id": "R-IMP-004", "mechanism": "script",
                                      "script": "../../outside/evil.sh"}]}
         rc5f = run(wr("mtrav.yaml", mtrav), "--redlines",
@@ -441,7 +441,7 @@ def self_test():
         assert rc5f == VIOLATION, \
             "expected VIOLATION (traversal pointer), got %d" % rc5f
 
-        # 场景5g：仓库内但无可执行位 -> 1（v12：R-PRC-006 承诺"可执行"）
+        # 场景5g：仓库内但无可执行位 -> 1（R-PRC-006 承诺"可执行"）
         p_nox = os.path.join(wk, "audit/scripts/noexec.py")
         with open(p_nox, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env python3\n")
@@ -481,21 +481,21 @@ def self_test():
                    wrl("rl-ver.yaml", ["R-VER-006"]))
         assert rc10 == VIOLATION, "expected VIOLATION (empty ci_step), got %d" % rc10
 
-        # 场景10b：mechanism=ci 但完全没有 ci_step -> 1（v12：已映射但无可核对步骤）
+        # 场景10b：mechanism=ci 但完全没有 ci_step -> 1（已映射但无可核对步骤）
         nostep = {"required_rules": [{"id": "R-VER-006", "mechanism": "ci"}]}
         rc10b = run(wr("nostep.yaml", nostep), "--redlines",
                     wrl("rl-ver2.yaml", ["R-VER-006"]))
         assert rc10b == VIOLATION, \
             "expected VIOLATION (ci without ci_step), got %d" % rc10b
 
-        # ---- v10/v12：采纳边界一致性（--redlines）----
-        # 场景11：采纳清单含未知 ID -> 1（v12：拼写错误会悄悄缩小审计范围）
+        # ---- 采纳边界一致性（--redlines）----
+        # 场景11：采纳清单含未知 ID -> 1（拼写错误会悄悄缩小审计范围）
         rl_unknown = wrl("rl-unknown.yaml", ["R-GOAL-001", "R-XXX-123"])
         rc11 = run(wr("map-ok2.yaml", good), "--redlines", rl_unknown)
         assert rc11 == VIOLATION, \
             "expected VIOLATION (unknown adoption id), got %d" % rc11
 
-        # 场景12：采纳清单重复 ID -> 1（v12）
+        # 场景12：采纳清单重复 ID -> 1
         rl_dup = wrl("rl-dup.yaml", ["R-GOAL-001", "R-GOAL-001"])
         rc12 = run(wr("map-ok3.yaml", good), "--redlines", rl_dup)
         assert rc12 == VIOLATION, \
@@ -526,13 +526,12 @@ def self_test():
         assert rc16 == OK, \
             "expected PASS (adopted soft rule needs no mapping), got %d" % rc16
 
-        # 场景17：无 redlines.yaml 且台账非空 -> 1（v12：与空采纳同语义，
-        # 不再只打警告——"没有采纳声明"时非空台账 = 替项目立法）
+        # 场景17：无 redlines.yaml 且台账非空 -> 1（与空采纳同语义："没有采纳声明"时非空台账 = 替项目立法）
         rc17 = run(wr("map-no_rl.yaml", good))
         assert rc17 == VIOLATION, \
             "expected VIOLATION (non-empty map without redlines), got %d" % rc17
 
-        # 场景18：redlines.yaml 存在但未声明 required_rules 且台账非空 -> 1（v12）
+        # 场景18：redlines.yaml 存在但未声明 required_rules 且台账非空 -> 1
         p18 = wrl("rl-nodecl.yaml", [])
         with open(p18, "w", encoding="utf-8") as f:
             f.write("thresholds:\n  coverage: 80\n")  # 合法 YAML，无 required_rules

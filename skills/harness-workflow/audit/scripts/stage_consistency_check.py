@@ -49,7 +49,7 @@ D_STAGE = {
 D_ROW = re.compile(r"^\|\s*(D\d+b?)[^|]*\|")
 VERDICT = re.compile(r"(✅|⚠️|❌|⛔)")
 SUG_TITLE = re.compile(r"^#{2,4}\s*建议\s*(\d+)\s*[（(]\s*(P[012])\b")
-GAP_DS = re.compile(r"D\d+b?")  # 【缺口】行内取所有 D（不再只取第一个）
+GAP_DS = re.compile(r"D\d+b?")  # 【缺口】行内取所有 D（不只第一个）
 DECLARED = re.compile(r"主阶段\s*=\s*(P[012])")
 SUMMARY_STAGE = re.compile(r"(P[012])\s*(?:基本|初步)?\s*(成型|达标|就绪|完成)")
 FLAKY_TERMS = re.compile(r"sleep|rerun|skip|flaky|重跑|重试", re.I)
@@ -119,7 +119,7 @@ def check_text(text):
         related_ds = [norm_d(x) for x in GAP_DS.findall(gap_line)]
         if not related_ds:
             continue
-        # 任一 D 的权威阶段与标题不一致即为跨阶段夹带（不再只看第一个）
+        # 任一 D 的权威阶段与标题不一致即为跨阶段夹带（任一 D 不一致即判定）
         off = [(d, D_STAGE[d]) for d in related_ds
                if d in D_STAGE and D_STAGE[d] != title_stage]
         if not off:

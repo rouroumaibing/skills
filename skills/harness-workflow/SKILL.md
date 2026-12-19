@@ -285,7 +285,7 @@ harness 从不编辑被审产物，也从不编辑其它 skill 的内部流程�
 | 验证体系蓝图 | `references/verification-program.md` | 建设期诊断维度、三种测试投资与三警告、P0/P1/P2 建设顺序（含阶段归属权威表）、落地资产规格（verify manifest / 验证戳 / REVIEW 判卷规则含单一 reviewer 多轮 / 属性测试骨架 / off→observe→enforce 三档含拦截谓词 / flaky 治理 / 漏检转规则双法 / 元验证含持续度量 / 差分测试 / 前端视觉验证与异常流程规格 §4.10、agent 调用适配层 §4.11）、§6 报告覆盖要求 |
 | 落地计划规格 | `references/landing-plan.md` | 把审计报告的建议转成推荐落地计划：按依赖排批次、每批验收 gate、需人拍板项单列；含五层依赖顺序、批次模板、使用者导向语言纪律 |
 | 机器判据 starter | `audit/templates/redlines.starter.yaml` | 首次审计无配置时复制到被审项目 `governance/` 起步（含验证戳阈值示例） |
-| 对抗推演案例库 | `references/attack-cases.md` | 修改建议的对抗推演素材库（RT-01~19 + 六项防自欺不变量 + 治理机制设计要点〔自登记表迁入〕+ 验证体系设计要点 VP-01~09；单一事实源） |
+| 对抗推演案例库 | `references/attack-cases.md` | 修改建议的对抗推演素材库（RT-01~19 + 六项防自欺不变量 + 治理机制设计要点〔设计参考，非登记表规则〕+ 验证体系设计要点 VP-01~09；单一事实源） |
 | 建议示例 | `references/artifact-review-examples.md` | 「修改建议」的体裁示范 |
 
 ## 何时读哪个参考文件
