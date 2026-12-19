@@ -232,6 +232,9 @@ MOVED_POINTER_RE = re.compile(
 # cannot answer; the alias is searched for in headings and explicit anchors.
 ALIAS_RE = re.compile(
     r"^(?:(?P<prefix>ADR|N|O|G|UI-V|UI|TD|R)-?(?P<num>\d{1,3}(?:\.\d+)?[a-z]?)|(?P<bare>R\d{1,2}))$", re.I)
+# Upper-case document stem written without ``.md``: CONSOLE-UI-DESIGN,
+# ACCOUNT-PERMISSION-MODEL. Two or more hyphen-separated upper-case words.
+_STEM_RE = re.compile(r"^[A-Z0-9]+(?:-[A-Z0-9]+)+$")
 # Where a history pointer says its content went: 权威入 X / 折叠入 Y / 见 Z.
 # The destination is checked for reachability: a file that exists, plus (when
 # written) a section number or record alias that exists inside that file.
@@ -688,14 +691,19 @@ def _has_deletion_record(git_root: Optional[str], target: str) -> bool:
             capture_output=True, text=True, timeout=30)
         found = bool(proc.stdout.strip())
         if not found:
-            # The written path may carry a stale directory prefix; try the
-            # bare file name so a moved-then-deleted file still counts.
+            # The written path may carry a stale directory prefix, or be a bare
+            # name whose file lived in a subdirectory. ``git log -- <name>``
+            # only matches the repo root, so the basename is also asked for
+            # anywhere under it.
             base = os.path.basename(target)
-            if base and base != target:
-                proc = subprocess.run(
-                    ["git", "-C", git_root, "log", "--all", "--diff-filter=D", "--format=%h", "--", base],
-                    capture_output=True, text=True, timeout=30)
-                found = bool(proc.stdout.strip())
+            if base:
+                for spec in (base, ":(glob)**/" + base):
+                    proc = subprocess.run(
+                        ["git", "-C", git_root, "log", "--all", "--diff-filter=D", "--format=%h", "--", spec],
+                        capture_output=True, text=True, timeout=30)
+                    if proc.stdout.strip():
+                        found = True
+                        break
     except (OSError, subprocess.SubprocessError):
         found = True  # git unavailable: do not turn a tooling failure into a finding
     _DELETION_CACHE[key] = found
@@ -761,13 +769,11 @@ def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) ->
             d = os.path.join(root, cand)
             if os.path.isdir(d):
                 bases.append(d)
-    # --external-map: written path starts with a named location
-    for name, d in EXTERNAL_MAP.items():
-        if target.startswith(name.rstrip("/") + "/"):
-            rel = target[len(name.rstrip("/")) + 1:]
-            for b in (d, *(os.path.join(d, c) for c in ("docs", "adr", "decisions") if os.path.isdir(os.path.join(d, c)))):
-                if os.path.exists(os.path.join(b, rel)):
-                    return RES_EXTERNAL, os.path.join(b, rel)
+    # A bare file name that sits next to the scanned file is the ordinary
+    # Markdown way of linking; it resolves, and only a bare name that is NOT
+    # in the same directory is reported (BARE / BARE_AMBIGUOUS).
+    if "/" not in target and os.path.exists(os.path.join(bases[0], target)):
+        return RES_OK, os.path.join(bases[0], target)
     upper = target.upper()
     if upper.startswith("ADR-"):
         if not roots:
@@ -776,20 +782,39 @@ def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) ->
             for dp, _dn, fns in os.walk(root):
                 if ".git" in dp.split(os.sep):
                     continue
-                if any(upper in fn.upper() for fn in fns):
-                    return RES_OK, os.path.join(dp, fn)
+                hit = [fn for fn in fns if upper in fn.upper()]
+                if hit:
+                    return RES_OK, os.path.join(dp, hit[0])
         return RES_ALIAS if _alias_in_headings(roots, upper) else RES_DANGLING, ""
-    # A bare file name (no directory part) is reported as BARE even when a
-    # docs-dir fallback base holds it: otherwise the same bare name is OK in
-    # one repo and BARE in another, depending on where the file happens to
-    # live. Only a directory-qualified pointer resolves straight to OK.
     if "/" in target:
         for b in bases:
             if os.path.exists(os.path.join(b, target)):
                 return RES_OK, os.path.join(b, target)
+    # Upper-case document stem (``CONSOLE-UI-DESIGN §2``): the file is the stem
+    # plus ``.md``, looked up through the same bases as any ``.md`` pointer
+    # before the pointer is treated as an alias or a bare name.
+    if _STEM_RE.match(target):
+        stem_file = target + ".md"
+        for b in bases:
+            if os.path.exists(os.path.join(b, stem_file)):
+                return RES_OK, os.path.join(b, stem_file)
+        for root in roots:
+            for dp, _dn, fns in os.walk(root):
+                if ".git" in dp.split(os.sep):
+                    continue
+                if stem_file in fns:
+                    return RES_OK, os.path.join(dp, stem_file)
     # numbered alias (R5 / N-33 / UI-V02) that is not a file name
     if ALIAS_RE.match(target):
         return (RES_ALIAS if _alias_in_headings(roots, target) else RES_DANGLING), ""
+    # --external-map: written path starts with a named location. Checked after
+    # in-repo resolution so a same-named local file is never shadowed.
+    for name, d in EXTERNAL_MAP.items():
+        if target.startswith(name.rstrip("/") + "/"):
+            rel = target[len(name.rstrip("/")) + 1:]
+            for b in (d, *(os.path.join(d, c) for c in ("docs", "adr", "decisions") if os.path.isdir(os.path.join(d, c)))):
+                if os.path.exists(os.path.join(b, rel)):
+                    return RES_EXTERNAL, os.path.join(b, rel)
     base = os.path.basename(target)
     if not base or base.startswith((".", "*")):
         return RES_DANGLING, ""
