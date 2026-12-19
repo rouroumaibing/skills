@@ -82,7 +82,16 @@ DECISION_DATE_RE = re.compile(
 BARE_DATE_RE = re.compile(r"[（(]20\d\d-\d\d-\d\d[）)]")
 # A heading (title / subtitle / section) must never carry a date in parentheses.
 HEADING_DATE_RE = re.compile(r"[（(]20\d\d-\d\d-\d\d")
-MARKERS.extend([DECISION_DATE_RE, BARE_DATE_RE])
+# Internal iteration label: ``v12：`` / ``v10 加固`` / ``（v14 新增）`` / ``v12 升格``.
+# The number is the skill's own round counter, which a first-time reader cannot
+# decode; the rule id and reason beside it are the real content. Only the
+# unambiguous shapes are here: ``vN`` followed by a narration symbol. A colon
+# directly followed by an identifier char is a key/value separator
+# (``enc:v1:abc``), not narration. Bare ``（v1）`` stays recall-level because a
+# schema contract version and an iteration label look identical on one line.
+ITERATION_LABEL_RE = re.compile(
+    r"\bv\d{1,2}\s*(?:[：:](?![A-Za-z0-9])|——|前|后|起|新增|补|升格|扩充|加固|对齐)")
+MARKERS.extend([DECISION_DATE_RE, BARE_DATE_RE, ITERATION_LABEL_RE])
 
 # ---------------------------------------------------------------------------
 # Markdown timeline detection: the body of a status/progress document is a
@@ -158,7 +167,7 @@ CONFIG_VERBOSE_MARKERS: List[re.Pattern[str]] = [
 PRINCIPLE_MARKERS: List[Tuple[str, re.Pattern[str]]] = [
     ("[指路导读]", re.compile(r"见\s*README|详见|参见|见下|见上|见\s*docstring|无需配置|see README|refer to", re.I)),
     ("[实现复述]", re.compile(r"遍历|依次|逐行|逐项|先.{0,24}再|然后|最后|拼接|折叠空白|兜底|回退到")),
-    ("[时间/版本标记]", re.compile(r"\bv\d+\s*(?:[:：]|起|加固|对齐|前|后)|20\d\d-\d\d-\d\d|解析值")),
+    ("[时间/版本标记]", re.compile(r"[（(]\s*v\d{1,2}\b|20\d\d-\d\d-\d\d|解析值")),
 ]
 LONG_COMMENT_BLOCK_MIN = 4
 
