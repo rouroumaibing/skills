@@ -182,18 +182,11 @@ python scripts/detect_change_narrative.py <文件或目录> --diff [BASE]
   - 同一行既有变更叙述又指向已消失的文件时，指针类命中替换措辞类命中——一行只报最该处理的那条。
   - 覆盖边界：引用**外部仓库**的示例路径（`docs/api.md`、`google/design.md` 这类来自其他项目的样例）与本仓真死链在词法上不可区分，脚本照常标记，由人工复核判定；「目录不存在」不是可用的区分判据——真死链同样可能连目录一起消失。
   - 覆盖范围：全量模式与 `--diff` 模式都跑；删除文档后新代码仍引用旧文档的场景，`--diff` 即可召回。
-- **指针回归清单（改解析器必跑）**：任何对 `_resolve_pointer`、`DOC_POINTER_RE`、`DANGLING_*_RE`、`HISTORICAL_POINTER_RE`、`DESTINATION_RE` 的改动，必须在临时目录（`/tmp/tests-<skill-name>/`，用完即删）搭一个最小 git 仓覆盖下列九类，每类至少两条、一条「应报」一条「不应报」，并把改动前后的命中数写进 commit message。缺任何一类都曾放过一次静默退化：全大写文件名的悬空指针（正则加 `re.I` 后被整类豁免）、同目录裸名引用（去掉兜底后整类误报）、ADR 文件名存活时解析器崩溃（`NameError`，回归仓里没有 ADR 命名文件就永远跑不到）、子目录删除记录被裸名 pathspec 漏掉。**每类用例必须让「文件存在」和「文件不存在」两种真值都出现**，否则分支只跑到一半。
-  1. 本仓存活：相对路径命中；目录前缀漂移但文件存在 → 不报；大写 stem 不带 `.md`（`CONSOLE-UI-DESIGN §2`）且 `<stem>.md` 存在 → 不报。
-  2. 跨仓：不带 `--repo-root` 时报悬空；带 `--repo-root` 指向兄弟仓 → 不报；`--external-map name=dir` 命中 → `[跨仓指针]`。
-  3. 编号别名：`ADR-NNN` 文件名含编号 → 不报（此分支必须有用例，否则 ADR 文件存活时的路径永不执行）；编号只在标题里 → `[编号别名]`；编号不存在 → `[悬空指针]`；定义编号的标题行 → 不报。
-  4. 历史已删：行文「已删除」且 `git log --diff-filter=D` 有记录 → `[历史指针]` info。
-  5. 历史未入库：行文「已删除 / 来源：原 X」但无删除记录 → `[历史指针·未入库]` error。删除记录查询须覆盖子目录：文件在 `deep/x.md` 被删、行文写裸名 `x.md` → 有记录，判 `[历史指针]`。
-  6. 去向不可达：「已删，权威入 ui-12 R5」但该文件无 R5 → `[去向不可达]`；「折叠入本文件 §3」但本文件无 §3 标题 → `[去向不可达]`；去向可达 → 不报。锚点与文件之间隔闭反引号 / 空白（`` `X.md` R5``、`` `X.md` §99``）同样要检查；去向标题带编号点（`## 12. Decisions` 对 `§12`）→ 可达不报；「见 `X.md`」是普通引用不是去向声明，不触发去向检查。
-  7. 悬空：路径不存在且无历史声明 → `[悬空指针]`；URL（含被正则吞掉 scheme 的 `//host/x.md`）→ 不报。
-  8. 裸名：与扫描文件同目录的裸名（Markdown 标准写法）→ 不报；裸名仓内他处唯一 → `[裸指针]` info 并附路径，且无论落在 `docs/` 还是子目录判定一致。
-  9. 裸名二义：裸文件名仓内两处以上 → `[裸指针·二义]` error。
-  10. 章节锚点：`X.md §99` 文件存在但无 §99 → `[章节不存在]` info；`X.md §3` 且 §3 存在 → 不报；`§N.x` 占位 → 不报。fixture 文件名不要用单字母 / `xxx` 这类占位名（`DANGLING_PLACEHOLDER_RE` 会整条豁免，检查永远跑不到）。
-  - 另核：`--diff` 模式（`git add -N` 后 `git diff -U0 | 脚本 --diff --json -- .`，`--repo-root` 须放在 `--` 之前）与全量模式行号逐条一致；原有变更叙述 / 日期标注通道命中数不变。
+- **指针回归（改解析器必跑）**：任何对 `_resolve_pointer`、`_destination_unreachable`、`DOC_POINTER_RE`、`DANGLING_*_RE`、`HISTORICAL_POINTER_RE`、`DESTINATION_RE` 的改动，按下面三步走，不手搭 fixture。手搭的 fixture 只能覆盖「已经想到的形态」，每一轮静默退化（`re.I` 整类豁免、ADR 文件存活时 `NameError`、子目录删除记录漏查）都出在没想到的那一支。
+  1. **生成**：`python3 scripts/make_pointer_fixture.py /tmp/tests-<skill-name>` 产出 `repo/`（git 仓，含删除历史）、`sibling/`（跨仓）、`nogit/`（无 git 目录）三个根，每个用例都配「文件存在 / 不存在」两种真值。fixture 文件名不用单字母、`xxx`、`yyy`——占位符正则会把它们整条豁免，检查永远跑不到。
+  2. **扫描对照**：`detect_change_narrative.py --json --repo-root <sibling> --external-map governance=<repo>/external/governance -- <repo>`，逐条核对 label 与 level；再跑 `--diff` 模式（`git add -N` 后 `--diff --json -- .`，`--repo-root` 须在 `--` 之前）确认行号与全量一致；原有变更叙述 / 日期标注通道命中数不变。
+  3. **覆盖率门禁**：`python3 scripts/pointer_coverage.py <repo> <nogit> --repo-root <sibling> --external-map governance=<repo>/external/governance --threshold 20`（多个根一次追踪，非 git 根自动不套 `--repo-root`）。参考基线 16 条未执行语句，已逐条定性：防御守卫（正则入口不可达）、锚点残留的双重守卫、缓存 miss 路径、需 mock 的 git / IO 失败分支、以及抽取层尚不产出的两种形态（裸别名 `R5`、裸章节 `§3`）。**数字从 16 跳升 = 某条分支丢了样本，不是代码变差；先看新增的是哪一行再决定补样本还是改代码。**改动前后数字写进 commit message。
+  - 抽取层当前不产出的形态（已知边界，不是 bug）：裸别名 `见 R5`、裸章节 `见 §3`、目录引用 `见 docs/`、stem 家族 `见 ui-12 系列`。遇到这些写法脚本静默，人工复核时要知道它们不在覆盖范围内。
 - 输出 `文件:行号 | 命中模式 | 该行内容`，方便逐条复核。`--json` 输出机器可读结果，便于接入 CI 或批量处理。
 
 **diff 模式「待归类」口径**：所有新增注释行（未命中禁词者）标为「待归类」，其中既含可能合理的 why 一行 / 功能 + 参数说明，也含「变更叙述」「实现复述」类。归类时后者一律删除——脚本只负责把候选捞出来，是否合规由人工按核心原则判断。
