@@ -163,7 +163,7 @@ python scripts/detect_change_narrative.py <文件或目录> [--json] [--repo-roo
 python scripts/detect_change_narrative.py <文件或目录> --diff [BASE]
 ```
 
-- 对代码文件：只在注释行里检查变更叙述禁词（自动识别 `//` `#` `--` `/* */` 及行尾注释）。**覆盖**：Go/TS/JS/Java/C 系（`//` 与 `/* */`）、Python/Shell/YAML/Makefile（`#`）、SQL（`--`）、Vue 的 `<script>` 块（`//` 与 `/* */`）。
+- 对代码文件：只在注释行里检查变更叙述禁词（自动识别 `//` `#` `--` `/* */` 及行尾注释）；Python 的模块 / 函数 docstring 按注释层对待（用 tokenizer 识别跨行字符串，单行字符串值不算）。**覆盖**：Go/TS/JS/Java/C 系（`//` 与 `/* */`）、Python/Shell/YAML/Makefile（`#`）、SQL（`--`）、Vue 的 `<script>` 块（`//` 与 `/* */`）。
 - **HTML/XML/Vue 覆盖（含原型 HTML）**：扫 `<!-- -->`、`<script>` 内 `//` 与 `/* */`、`<style>` 内 `/* */` 注释（禁词 + 日期标注召回）；另对 HTML 类文件**全文行**做 `[日期标注][正文]` 召回——正文文本 / JS 字符串里内嵌的日期（`已于 2026-11-11 对齐…`）也能浮出。原型示例数据里的假日期会命中，属召回层噪声，人工过滤。
 - **记录型文档豁免**：文件名带日期（`2026-11-19-xxx.md`）或落在 `log/` `audits/` `evidence/` `records/` 类目录的 Markdown，整篇跳过时间线 / 日期 / 禁词标记——它们本身就是合法历史载体。
 - **Makefile 按文件名匹配**（`Makefile`/`GNUmakefile`/`kbuild`，无扩展名也扫），不靠扩展名。
@@ -187,7 +187,9 @@ python scripts/detect_change_narrative.py <文件或目录> --diff [BASE]
   1. **生成**：`python3 scripts/make_pointer_fixture.py /tmp/tests-<skill-name>` 产出 `repo/`（git 仓，含删除历史）、`sibling/`（跨仓）、`nogit/`（无 git 目录）三个根，每个用例都配「文件存在 / 不存在」两种真值。fixture 文件名不用单字母、`xxx`、`yyy`——占位符正则会把它们整条豁免，检查永远跑不到。
   2. **扫描对照**：`detect_change_narrative.py --json --repo-root <sibling> --external-map governance=<repo>/external/governance -- <repo>`，逐条核对 label 与 level；再跑 `--diff` 模式（`git add -N` 后 `--diff --json -- .`，`--repo-root` 须在 `--` 之前）确认行号与全量一致；原有变更叙述 / 日期标注通道命中数不变。
   3. **覆盖率门禁**：`python3 scripts/pointer_coverage.py <repo> <nogit> --repo-root <sibling> --external-map governance=<repo>/external/governance --threshold 20`（非 git 根自动不套 `--repo-root`）。**参数组合就是测量口径**：`sibling` 以 `--repo-root` 传入而不是当第三个位置根——根的角色不同，解析器走的分支不同，同一份代码能测出 16 也能测出 19。参考基线 16 条未执行语句，已逐条定性：防御守卫（正则入口不可达）、锚点残留的双重守卫、缓存 miss 路径、需 mock 的 git / IO 失败分支、以及抽取层尚不产出的两种形态（裸别名 `R5`、裸章节 `§3`）。**数字从 16 跳升 = 某条分支丢了样本，不是代码变差；先看新增的是哪一行再决定补样本还是改代码。**只改词表（`MARKERS` / `PRINCIPLE_MARKERS`）不碰解析器函数时数字应不变，变了说明词表改动意外影响了抽取。改动前后数字写进 commit message。
-  - 抽取层当前不产出的形态（已知边界，不是 bug）：裸别名 `见 R5`、裸章节 `见 §3`、目录引用 `见 docs/`、stem 家族 `见 ui-12 系列`。Python 只扫 `#` 注释行，模块 / 函数 docstring 不在扫描路径内；Markdown 正文只跑 error 级词表，`[待归类]` 系列召回标签不进 Markdown 通道。遇到这些位置脚本静默，人工复核时要知道它们不在覆盖范围内。
+  - 抽取层当前不产出的形态（已知边界，不是 bug）：裸别名 `见 R5`、裸章节 `见 §3`、目录引用 `见 docs/`、stem 家族 `见 ui-12 系列`。遇到这些写法脚本静默，人工复核时要知道它们不在覆盖范围内。
+  - 有意不扫的位置：Python docstring 走 error 级词表与指针检查，**不走** `[待归类]` 召回标签——描述流程是 docstring 的职责，`[实现复述]` 会在每一条上命中；Markdown 正文同理只跑 error 级，「详见下一节」在散文里是指路不是冗余。召回标签只针对代码注释。
+  - 覆盖率门禁的盲区：它看的是「函数内语句有没有执行」，不看「某行输入有没有走到某个分支」。fixture 里写了样本、注释也标了预期行号，但样本行从未触发调用——门禁照样绿，因为该函数被别的样本调用过、内部语句都覆盖了。「折叠入本文件 §9」静默就是这样漏了两轮：样本在，调用路径不在。新加样本后必须在扫描对照那一步**看到它出现在输出里**，不能只看覆盖率数字。
 - 输出 `文件:行号 | 命中模式 | 该行内容`，方便逐条复核。`--json` 输出机器可读结果，便于接入 CI 或批量处理。
 
 **diff 模式「待归类」口径**：所有新增注释行（未命中禁词者）标为「待归类」，其中既含可能合理的 why 一行 / 功能 + 参数说明，也含「变更叙述」「实现复述」类。归类时后者一律删除——脚本只负责把候选捞出来，是否合规由人工按核心原则判断。

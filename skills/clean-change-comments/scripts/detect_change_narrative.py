@@ -361,6 +361,49 @@ def _strip_block(text: str) -> str:
     return "\n".join(out) if out else ""
 
 
+def _py_docstring_lines(lines: List[str]) -> List[Tuple[int, str]]:
+    """Yield (line_no, text) for every line inside a Python string literal.
+
+    Uses the tokenizer, so a ``#`` or ``//`` inside a string is not mistaken
+    for a comment and a quote inside a comment does not open a string. Only
+    triple-quoted literals are kept: a docstring is the only multi-line string
+    a reader treats as documentation, and single-line strings are usually
+    values (a format, a regex) rather than prose. Prefix letters (r / b / f)
+    and the quote characters are stripped so the text matches comment text.
+    A file that does not tokenize yields nothing.
+    """
+    import io
+    import token as _token
+    import tokenize
+    out: List[Tuple[int, str]] = []
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return out
+    for tok in toks:
+        if tok.type != _token.STRING:
+            continue
+        s = tok.string
+        # A docstring spans source lines; a quoted chunk that merely contains
+        # ``"""`` as text (a fixture builder writing a docstring as data) is a
+        # single-line token and is not documentation of the file being scanned.
+        if tok.end[0] == tok.start[0]:
+            continue
+        if not re.match(r"^[A-Za-z]{0,2}(\"\"\"|''')", s):
+            continue
+        start = tok.start[0]
+        for offset, raw in enumerate(s.splitlines()):
+            body = raw
+            if offset == 0:
+                body = re.sub(r"^[A-Za-z]{0,2}(\"\"\"|''')", "", body)
+            if offset == len(s.splitlines()) - 1:
+                body = re.sub(r"(\"\"\"|''')\s*$", "", body)
+            body = body.strip()
+            if body:
+                out.append((start + offset, body))
+    return out
+
+
 def _comment_text(code_line: str, ext: str) -> str:
     """Best-effort extraction of comment text from a code line.
 
@@ -556,8 +599,17 @@ def scan_file(path: str, ext: str) -> List[Hit]:
     else:
         targets = [(i, _comment_text(line, ext)) for i, line in enumerate(lines, start=1)]
 
+    # Python docstrings are documentation inside the code, same layer as a
+    # ``#`` comment, so the error-level markers and the pointer check apply to
+    # them. The recall-level principle markers do not: describing a procedure
+    # is what a docstring is for, and [实现复述] would match on every one of
+    # them, burying the label.
+    doc_targets: List[Tuple[int, str]] = []
+    if ext == "py":
+        doc_targets = _py_docstring_lines(lines)
+
     if ext not in MD_EXTS:
-        for line_no, text in targets:
+        for line_no, text in list(targets) + doc_targets:
             if not text:
                 continue
             for pat in MARKERS:
@@ -602,7 +654,7 @@ def scan_file(path: str, ext: str) -> List[Hit]:
     if ext in MD_EXTS:
         md_targets = [(i, l) for i, l in enumerate(lines, start=1)]
     else:
-        md_targets = targets
+        md_targets = list(targets) + doc_targets
     # Pointer findings outrank wording findings on the same line: a line that
     # both narrates a change and points at a vanished file is a pointer
     # problem first. The pointer Hit replaces any wording Hit on that line.
@@ -1040,13 +1092,23 @@ def _dangling_hits(path: str, targets) -> List[Hit]:
         if not text or line_no in exempt_lines:
             continue
         seen: set = set()
-        for target, sec, label in _dangling_targets(text, path, git_root):
+        found = list(_dangling_targets(text, path, git_root))
+        for target, sec, label in found:
             if (target, label) in seen:
                 continue
             seen.add((target, label))
             hits.append(Hit(path=path, line_no=line_no,
                             pattern=f"{label} target={target}{sec}",
                             text=text.strip()[:200]))
+        # A move claim with no file pointer (``折叠入本文件 §9``) never enters
+        # the pointer loop above, so its destination would go unchecked. The
+        # line is still a claim about where content went; check it on its own.
+        if not found and MOVED_POINTER_RE.search(text):
+            bad = _destination_unreachable(text, path, git_root)
+            if bad:
+                hits.append(Hit(path=path, line_no=line_no,
+                                pattern=f"{DESTINATION_LABEL} target={bad}",
+                                text=text.strip()[:200]))
     return hits
 
 

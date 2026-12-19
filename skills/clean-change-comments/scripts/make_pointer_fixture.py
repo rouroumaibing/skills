@@ -122,11 +122,14 @@ def build(dest):
       )
     w(repo, "shared/c7-gaps.md",
       "# C7\n"
+      "\n"
+      "## 1. Reachable\n"
+      "\n"
       "见 ACCOUNT-STORAGE-MODEL §2。\n"                  # stem only under deep/ -> L807 walk hit
       "见 R3。\n"                                        # bare alias in a heading -> L810 ALIAS branch
       "见 stale/wrong/DRIFTED-FILE.md。\n"               # dir prefix drifted, basename unique -> L833
-      "折叠入本文件 §1。\n"                               # bare-section destination, reachable -> L903
-      "折叠入本文件 §9。\n"                               # bare-section destination, missing -> L903/L944
+      "折叠入本文件 §1。\n"                               # bare-section destination, reachable -> silent
+      "折叠入本文件 §9。\n"                               # bare-section destination, missing, no file pointer -> [去向不可达]
       "来源：原 docs/src-old.md，权威入 R3。\n"           # bare-alias destination reachable -> L945-947
       "来源：原 docs/src-old.md，权威入 R5。\n"           # bare-alias destination missing -> L941
       "来源：原 docs/src-old.md，折叠入 docs/with-sections.md R3。\n"  # .md + alias anchor -> L913-914
@@ -143,6 +146,19 @@ def build(dest):
       )
     w(repo, "internal/narr.md", "# N\n\n字段对齐 docs/schemas.md。\n原来是 X，之前用 Y。\n")
     w(repo, "charts/values.yaml", "# values\n# 原来是 X\n")
+    # Python: a docstring is documentation inside code, so error-level markers
+    # and pointers inside it are scanned; the recall-level principle markers
+    # are not (a procedure description is what a docstring is for).
+    w(repo, "internal/tool.py",
+      '"""Tool.\n'
+      '\n'
+      'Step label（v12—— ci 映射须有可核对步骤名）。\n'   # docstring iteration label -> error
+      'Points at docs/gone-doc.md that no longer exists.\n'      # docstring dangling pointer
+      'Procedure: 先解析再校验，然后落盘。\n'                   # recall label must NOT fire in docstring
+      '"""\n'
+      '# comment label（v13 补）。\n'                            # # comment iteration label -> error
+      'X = "# inside a string value v14 新增"\n'   # _comment_text not string-aware: pre-existing, not this change
+      'Y = "single-line string v15 新增"\n')       # not a docstring, no # -> silent
 
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "add")
