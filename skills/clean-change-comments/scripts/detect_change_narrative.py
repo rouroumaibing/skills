@@ -115,7 +115,11 @@ def _is_record_doc(path: str, ext: str) -> bool:
     parts = path.replace("\\", "/").split("/")[:-1]
     if any(p.lower() in RECORD_DIRS for p in parts):
         return True
-    return bool(re.search(r"20\d\d-\d\d-\d\d", os.path.basename(path)))
+    name = os.path.basename(path).lower()
+    if re.search(r"20\d\d-\d\d-\d\d", name):
+        return True
+    # changelog / history files are the legitimate carrier of history pointers
+    return bool(re.search(r"(changelog|change_log|history|releases?|决策记录|变更历史)", name))
 
 
 def _strip_md_lead(text: str) -> str:
@@ -156,6 +160,50 @@ PRINCIPLE_MARKERS: List[Tuple[str, re.Pattern[str]]] = [
     ("[时间/版本标记]", re.compile(r"\bv\d+\s*(?:[:：]|起|加固|对齐|前|后)|20\d\d-\d\d-\d\d|解析值")),
 ]
 LONG_COMMENT_BLOCK_MIN = 4
+
+# ---------------------------------------------------------------------------
+# Dangling doc pointers: a comment / body line that points at a doc target
+# (``xxx.md``, ``ADR-NNNN``, ``见 <path>``) whose file no longer exists in the
+# scanned file's repository. A live pointer and a dead one are lexically
+# identical, so this cannot be caught by narration markers — it needs a
+# filesystem truth check. Recall only: flag, never edit.
+# ---------------------------------------------------------------------------
+DANGLING_LABEL = "[悬空指针]"
+# doc-shaped targets: markdown / adoc / rst files, or ADR ids
+DOC_POINTER_RE = re.compile(
+    r"(?P<pre>见|详见|参见|参考|详见于|参见自)?[\s《「\"'`(]*"
+    r"(?P<target>(?:[\w./-]+/)?[\w-]+\.(?:md|markdown|adoc|rst)|ADR-\d{3,4})"
+    r"(?:[\s》」\"'`)]*(?P<sec>§[\w.]+|#[\w-]+))?")
+# lines that legitimately refer to removed material (history pointers)
+DANGLING_EXEMPT_RE = re.compile(
+    r"已删档|已删除|已归档|已迁移|已合并|已废弃|已拆分|已重命名|已移动"
+    r"|git 历史|git log|历史提交|变更历史|CHANGELOG|changelog|见历史|可在历史中")
+# placeholders / generic references are not real paths: xxx, <...>, README,
+# CLAUDE.md, AGENTS.md, sample output names like code-analysis.md
+DANGLING_PLACEHOLDER_RE = re.compile(
+    r"^(xxx|yyy|zzz|<[^>]+>|\*|README|CHANGELOG|LICENSE|CLAUDE\.md|AGENTS\.md|MAINTAINERS\.md)$"
+    r"|^(xxx|yyy|zzz|<[^>]+>)"
+    # CJK names are generic prose (报告.md / 计划.md), not repo files; a slash
+    # chain of two generic names (README/CLAUDE.md) is a category, not a path.
+    r"|[\u4e00-\u9fff]"
+    r"|^[A-Za-z]+/(README|CHANGELOG|LICENSE|CLAUDE\.md|AGENTS\.md|MAINTAINERS\.md)$"
+    # explicit sample names: one-letter files, skill-name / foo-bar style
+    r"|^[a-z](?:\.md)?$|^(skill|foo|bar|baz|example|sample|widget)[-.]"
+    # remnant of a placeholder product name: ``<组件名>-PRD.md`` -> ``-PRD.md``
+    r"|^-"
+    # dot dirs belong to host platforms (.github/, .cursor/), not this repo
+    r"|^\.[\w-]+/", re.I)
+# Generated-artifact pointers: skill docs describe files that will exist only
+# after the skill runs (outputs/, NN-prefixed deliverables, UPPER_CASE design
+# docs, docsify sidebars). They are not dangling — they are forward refs.
+DANGLING_GENERATED_RE = re.compile(
+    r"^(outputs?|output|reports?|artifacts?|dist|build|target|tmp|\.cache)/"
+    r"|^[0-9]{2}-[\w-]+\.md$"          # 00-index.md / 03-jobs-from-sites.md
+    r"|^[A-Z][A-Z0-9_-]{2,}\.md$"       # DESIGN.md / REVIEW.md / STATUS.md
+    r"|^_sidebar\.md$|^index\.md$", re.I)
+# section headings under which pointers are history by definition
+DANGLING_EXEMPT_HEADINGS = re.compile(
+    r"^(变更历史|变更记录|修订记录|修订历史|Changelog|CHANGELOG|History|历史记录|决策记录|ADR|Architecture Decision)", re.I)
 
 # Headings whose *content* is a legitimate home for history/decisions — skip
 # their bodies when scanning Markdown.
@@ -455,6 +503,19 @@ def scan_file(path: str, ext: str) -> List[Hit]:
                 hits.append(Hit(path=path, line_no=line_no,
                                 pattern="[待归类][多行注释块]", text=lines[line_no - 1].strip()))
 
+    # Dangling doc pointers: a live pointer and a dead one are lexically
+    # identical; only a filesystem truth check can tell them apart. Runs on
+    # comment text (code / config) and on markdown body lines alike.
+    if ext in MD_EXTS:
+        md_targets = [(i, l) for i, l in enumerate(lines, start=1)]
+    else:
+        md_targets = targets
+    reported = {h.line_no for h in hits}
+    for h in _dangling_hits(path, md_targets):
+        if h.line_no not in reported:
+            hits.append(h)
+            reported.add(h.line_no)
+
     # HTML-like recall: comment texts and raw lines carrying bare dates.
     # Prototypes double as living docs; dated annotations hidden in visible
     # text / JS strings must surface too. Sample-data dates will hit —
@@ -489,6 +550,141 @@ def collect_paths(root: str, exts: List[str]) -> List[str]:
             if ext in exts:
                 results.append(os.path.join(dirpath, fn))
     return results
+
+
+def _dangling_section_lines(lines: List[str]) -> set:
+    """Line numbers that sit under an exempt (history / changelog / ADR) heading.
+
+    A heading opens an exempt section; the next heading at the same or a
+    shallower level closes it. Headings are markdown ``#`` lines only; other
+    formats have no section structure worth parsing here.
+    """
+    out: set = set()
+    exempt_level: Optional[int] = None
+    for i, line in enumerate(lines, start=1):
+        m = re.match(r"^(#{1,6})\s+(.*)", line)
+        if m:
+            level = len(m.group(1))
+            if exempt_level is not None and level <= exempt_level:
+                exempt_level = None
+            if DANGLING_EXEMPT_HEADINGS.match(m.group(2)):
+                exempt_level = level
+                out.add(i)
+                continue
+            continue
+        if exempt_level is not None:
+            out.add(i)
+    return out
+
+
+def _resolve_pointer(target: str, scanned_path: str, git_root: Optional[str]) -> bool:
+    """True if *target* (a doc path or ADR id) resolves to an existing file.
+
+    Resolution bases, in order: relative to the scanned file's dir, relative to
+    the repo root, relative to any ``docs/`` dir under the repo root. ADR ids
+    match any file whose name contains the id.
+    """
+    target = target.strip().rstrip("。；;，,）)》」")
+    if not target:
+        return True
+    bases = [os.path.dirname(os.path.abspath(scanned_path))]
+    if git_root:
+        bases.append(git_root)
+        for cand in ("docs", "doc", "documentation", "adr", "ADRs", "decisions"):
+            d = os.path.join(git_root, cand)
+            if os.path.isdir(d):
+                bases.append(d)
+    if target.upper().startswith("ADR-"):
+        # ADR id: look for a file whose name carries the id anywhere under root
+        if not git_root:
+            return True
+        needle = target.upper()
+        for dp, _dn, fns in os.walk(git_root):
+            if any(needle in fn.upper() for fn in fns):
+                return True
+        return False
+    for b in bases:
+        if os.path.exists(os.path.join(b, target)):
+            return True
+    # Last resort: a pointer written as ``<dir>/<file>`` without the repo's own
+    # directory prefix (e.g. ``skill-name/SKILL.md`` for a file living under
+    # ``skills/skill-name/SKILL.md``). Match by basename anywhere under root.
+    if git_root and "/" in target:
+        base = os.path.basename(target)
+        if base and not base.startswith((".","*")):
+            for dp, _dn, fns in os.walk(git_root):
+                if ".git" in dp.split(os.sep):
+                    continue
+                if base in fns:
+                    found = os.path.join(dp, base)
+                    if os.path.basename(os.path.dirname(found)) == os.path.basename(os.path.dirname(target)):
+                        return True
+    return False
+
+
+def _dangling_line_hit(path: str, line_no: int, text: str, git_root: Optional[str]) -> Optional[Hit]:
+    """Single-line form of the dangling check, for --diff mode.
+
+    Diff mode sees one line at a time, so file-level (record doc) and
+    section-level (history / changelog heading) exemptions are re-derived by
+    reading the target file on demand; without this a changelog line would be
+    flagged just because diff mode lacks whole-file context.
+    """
+    if not text or DANGLING_EXEMPT_RE.search(text):
+        return None
+    if _is_record_doc(path, _ext_of(path)):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            if line_no in _dangling_section_lines(f.read().splitlines()):
+                return None
+    except OSError:
+        pass
+    for target, sec in _dangling_targets(text, path, git_root):
+        return Hit(path=path, line_no=line_no,
+                   pattern=f"{DANGLING_LABEL} target={target}{sec}", text=text.strip()[:200])
+    return None
+
+
+def _dangling_targets(text: str, path: str, git_root: Optional[str]):
+    """Yield ``(target, sec)`` pairs in *text* that do not resolve to a file.
+
+    A pointer is skipped when it is a URL, a placeholder / generated artifact
+    (forward reference), or resolves against the scanned file's dir, the repo
+    root, a docs dir, or by ``<dir>/<file>`` basename fallback.
+    """
+    for m in DOC_POINTER_RE.finditer(text):
+        target = m.group("target")
+        if target.startswith(("http://", "https://")):
+            continue
+        if DANGLING_PLACEHOLDER_RE.match(target) or DANGLING_GENERATED_RE.match(target):
+            continue
+        if _resolve_pointer(target, path, git_root):
+            continue
+        yield target, (m.group("sec") or "")
+
+
+def _dangling_hits(path: str, targets) -> List[Hit]:
+    """Flag doc pointers whose target file is missing from the scanned repo."""
+    git_root = _git_root(path)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    exempt_lines = _dangling_section_lines(lines)
+    hits: List[Hit] = []
+    for line_no, text in targets:
+        if not text or line_no in exempt_lines:
+            continue
+        if DANGLING_EXEMPT_RE.search(text):
+            continue
+        for target, sec in _dangling_targets(text, path, git_root):
+            hits.append(Hit(path=path, line_no=line_no,
+                            pattern=f"{DANGLING_LABEL} target={target}{sec}",
+                            text=text.strip()[:200]))
+            break
+    return hits
 
 
 def _git_root(path: str) -> Optional[str]:
@@ -551,7 +747,10 @@ def scan_diff(paths: List[str], base: str, exts: List[str]) -> List[Hit]:
             elif line.startswith("--- ") or line.startswith("index "):
                 continue
             elif _HUNK_RE.match(line):
-                new_ln = int(_HUNK_RE.match(line).group(1))
+                # hunk start is the line number of the first "+" line; the "+"
+                # branch below uses new_ln *before* incrementing, so seed it
+                # one below to keep every reported line number exact.
+                new_ln = int(_HUNK_RE.match(line).group(1)) - 1
             elif cur_path is not None and line.startswith("+"):
                 new_ln += 1
                 body = line[1:]
@@ -559,6 +758,9 @@ def scan_diff(paths: List[str], base: str, exts: List[str]) -> List[Hit]:
                 if ext not in exts:
                     continue
                 if ext in MD_EXTS:
+                    dh = _dangling_line_hit(os.path.join(repo, cur_path), new_ln, body, repo)
+                    if dh is not None:
+                        hits.append(dh)
                     tl = _md_timeline_label(body)
                     if tl:
                         hits.append(Hit(path=os.path.join(repo, cur_path),
@@ -599,6 +801,9 @@ def scan_diff(paths: List[str], base: str, exts: List[str]) -> List[Hit]:
                     label = matched.pattern
                 hits.append(Hit(path=os.path.join(repo, cur_path), line_no=new_ln,
                                 pattern=label, text=ct.strip()))
+                dh = _dangling_line_hit(os.path.join(repo, cur_path), new_ln, ct, repo)
+                if dh is not None:
+                    hits.append(dh)
             # "-" (deleted) and " " (context) lines never advance new_ln
     return hits
 
