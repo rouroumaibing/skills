@@ -195,6 +195,13 @@ RULES: List[Rule] = [
         unique=True,
     ),
     Rule(
+        name="失败归因先定层",
+        pattern=r"失败归因先定层，再分类",
+        docs=("SKILL.md", "references/failure-triage.md"),
+        note="运行时失败先判用法 / 环境配置 / 被测系统三层再进三类归因；"
+             "删掉定层 = 回到「工具箱决定归因」，环境配置问题被当代码缺陷修",
+    ),
+    Rule(
         name="提交自查表外置",
         pattern=r"references/submission-checklist\.md",
         docs=("SKILL.md",),
