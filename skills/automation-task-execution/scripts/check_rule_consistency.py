@@ -205,7 +205,7 @@ RULES: List[Rule] = [
         name="提交自查表外置",
         pattern=r"references/submission-checklist\.md",
         docs=("SKILL.md",),
-        note="完整自查表（42 项）外置为引用文件，SKILL.md 只保留核心十一项；"
+        note="完整自查表（43 项）外置为引用文件，SKILL.md 只保留核心十一项；"
              "删除指针会让完整清单静默失效",
     ),
     Rule(
