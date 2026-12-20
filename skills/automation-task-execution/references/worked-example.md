@@ -95,7 +95,7 @@ E-001 是 workaround、E-002 是根因修复 —— 两者的复核优先级不�
 
 ---
 
-## Phase 4：断言强度回退的机械核对
+## 冒烟 / 批量完成后的断言强度回退核对
 
 冒烟跑通后有人为了让第二批用例过，把断言改了：
 
@@ -104,7 +104,7 @@ E-001 是 workaround、E-002 是根因修复 —— 两者的复核优先级不�
 + self.assertIn("12", str(resp.json()))
 ```
 
-`scripts/check_assertion_strength.py --diff HEAD -- .` 会把它标出来（以下为脚本实际输出）：
+`scripts/check_assertion_strength.py --diff <base> -- <测试目录>` 会把它标出来（以下为脚本实际输出）：
 
 ```
 发现 1 处候选（需人工复核，脚本不自动修改）：
