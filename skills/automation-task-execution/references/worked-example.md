@@ -117,7 +117,15 @@ tests/test_stock.py:42 | [高] 字段断言消失
 
 弱化后的 `assertIn("12", str(resp.json()))` 断言的是**整个响应**，不再是 `data.qty` 这个字段 —— 主体从「字段」变成了「整体响应」，所以脚本报的是「字段断言消失」而不是「断言降级」。两者都是高优先级候选，必须由人复核后决定是否恢复。
 
-> 附：若弱化时保留原主体（如改成 `assertIn("12", str(resp.json()["data"]["qty"]))`），分类才会是「断言降级」，并额外给出「新增」一行。
+> 附：若弱化时保留原主体（如改成 `assertIn("12", str(resp.json()["data"]["qty"]))`），脚本能认定是同一主体上的替换，分类变为「断言降级」并多出「新增」一行（同为脚本实际输出）：
+>
+> ```
+> tests/test_stock.py:42 | [高] 断言降级
+>     同一断言主体上，精确比较被替换为更弱的检查
+>     - 移除：self.assertEqual(resp.json()["data"]["qty"], 12)
+>     - 新增：self.assertIn("12", str(resp.json()["data"]["qty"]))
+>     - 断言主体：resp.json()["data"]["qty"]
+> ```
 
 ---
 
