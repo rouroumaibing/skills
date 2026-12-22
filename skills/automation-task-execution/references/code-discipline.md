@@ -92,17 +92,20 @@
 
 四个工具均**只报告不改文件**，输出快照供人工复核；均为外部仓库或 PyPI 包，本 skill 不打包、不自动安装。crapper / dryer / mutator 首次运行会自动创建 `.venv` 并安装依赖（Python 3.8+）；lizard 经 pip 安装。
 
-| 工具 | 作用 | 阈值与退出码 | 运行 | 未检出时向用户提示的安装命令 |
-|---|---|---|---|---|
-| crapper | 每函数圈复杂度 + 覆盖率 + CRAP 分数，快照写 `.metrics/crap.edn` | `--threshold 30`（工具风险分级：1–5 低，5–30 值得看，30+ 复杂且缺测试；严格纪律取 10）；exit 2 = 最差分超阈 | 目标仓库根执行 `./crapper` | `git clone https://github.com/unclebob/crapper.git`，检出后 `./crapper` |
-| dryer | 结构性重复检测（Jaccard 结构指纹，名字与字面量归一化后比对） | 默认 0.82，`--threshold` 可调；exit 0 = 仅报告 | `./dryer` | `git clone https://github.com/unclebob/dryer.git`，检出后 `./dryer` |
-| mutator | 变异测试：暴露测试杀不死的变异体，幸存者即测试盲区 | exit 0 = 全杀灭；exit 3 = 有幸存者 | `./mutator`（**要求 crapper 检出在相邻目录** `../crapper`，命名空间与函数名从其快照取；**只扫描自身检出目录内的文件**，对交付仓库使用时把两工具 clone 进目标仓库内） | `git clone https://github.com/unclebob/crapper.git` 与 `git clone https://github.com/unclebob/mutator.git`（两目录相邻检出） |
-| lizard | 多语言函数级度量：NLOC、圈复杂度（CCN）、参数个数、token 数；坏味道分析中过长函数 / 过长参数列 / 高圈复杂度三类的机械来源（§8.2） | `-C <CCN>` / `-L <行数>` / `-a <参数数>` 三阈值，**严格大于才报**（等于阈值不报）；`-L` 默认 1000 必须显式传；**退出码只在默认表格输出与 `-w` 下可靠**（有超阈项 exit 1，否则 exit 0），**`--csv` 恒 exit 0**，用 CSV 时必须自己解析内容判定，不得看退出码 | `lizard -C 10 -L 50 -a 5 <路径>`；机械派生加 `--csv`，`-V --csv` 可带表头；`-w` 只输出 clang 格式告警 | `pip install lizard`（建议装进项目 `.venv`，避免污染全局） |
+**下表的安装命令与边界清单都是写作时的观察，不是定论**（铁律·工具断言即假设）：安装命令依赖的上游包会变、工具版本会变、作者没踩过的坑不在清单里。所以表里多一列「装后验证」——装完**先跑探针**再用于交付：探针不过 = 视为未检出，按 §2 降级，**不要反复换姿势试装**（换 venv / 绕 editable / 降依赖版本各试一次仍不过，就是上游问题，停止）；探针过但运行时读数异常，先按 failure-triage「仪器校准探针」确认工具有读数再归因。
+
+| 工具 | 作用 | 阈值与退出码 | 运行 | 安装（写作时可用） | 装后验证探针（任一不过 = 未检出，按 §2 降级） |
+|---|---|---|---|---|---|
+| crapper | 每函数圈复杂度 + 覆盖率 + CRAP 分数，快照写 `.metrics/crap.edn` | `--threshold 30`（工具风险分级：1–5 低，5–30 值得看，30+ 复杂且缺测试；严格纪律取 10）；exit 2 = 最差分超阈 | 目标仓库根执行 `./crapper` | `git clone https://github.com/unclebob/crapper.git`，检出后 `./crapper` | `./crapper --help` 能打印 usage |
+| dryer | 结构性重复检测（Jaccard 结构指纹，名字与字面量归一化后比对） | 默认 0.82，`--threshold` 可调；exit 0 = 仅报告 | `./dryer` | `git clone https://github.com/unclebob/dryer.git`，检出后 `./dryer` | `./dryer --help` 能打印 usage，**且** `.venv/bin/python -c "from tree_sitter_language_pack import download"` 不报 ImportError。**已知失效形态**：上游 `tree-sitter-language-pack` 移除 `download` API 后 dryer 未跟进，此探针 ImportError——此时所有环境都是 L2，直接走 jscpd，不要在本机反复修环境 |
+| mutator | 变异测试：暴露测试杀不死的变异体，幸存者即测试盲区 | exit 0 = 全杀灭；exit 3 = 有幸存者 | `./mutator`（**要求 crapper 检出在相邻目录** `../crapper`，命名空间与函数名从其快照取；**只扫描自身检出目录内的文件**，对交付仓库使用时把两工具 clone 进目标仓库内） | `git clone https://github.com/unclebob/crapper.git` 与 `git clone https://github.com/unclebob/mutator.git`（两目录相邻检出） | `./mutator --help` 能打印 usage，**且** `../crapper` 目录存在 |
+| lizard | 多语言函数级度量：NLOC、圈复杂度（CCN）、参数个数、token 数；坏味道分析中过长函数 / 过长参数列 / 高圈复杂度三类的机械来源（§8.2） | `-C <CCN>` / `-L <行数>` / `-a <参数数>` 三阈值，**严格大于才报**（等于阈值不报）；`-L` 默认 1000 必须显式传；**退出码只在默认表格输出与 `-w` 下可靠**（有超阈项 exit 1，否则 exit 0），**`--csv` 恒 exit 0**，用 CSV 时必须自己解析内容判定，不得看退出码 | **对单文件**跑 `lizard -C 10 -L 50 -a 5 <文件>`；多文件用 `--csv` 全量导出后离线过滤（目录输入见下方边界）；`-V --csv` 可带表头；`-w` 只输出 clang 格式告警 | `pip install lizard`（建议装进项目 `.venv`，避免污染全局） | `lizard --version` 有输出，**且**对一个已知含单个 `if` 的文件跑 `lizard -C 1 -w <文件>` 有 warning 行且 exit 1（确认阈值生效、工具对此语言有读数；探针必须带 `-w`，默认表格输出在部分输入形态下会隐藏 warning 条目） |
 
 * 六语言之外（C/C++、Kotlin、Swift、PHP、Ruby 等）直接走 L2 / L3，不必尝试 L1。
-* **lizard 的边界**（与 crapper 六语言限制并列）：
+* **lizard 的边界**（与 crapper 六语言限制并列；本清单只列已踩过的，未列的不等于不存在——用到新用法时先按铁律 7 探一次）：
+  * **目录输入的默认表格输出会丢 warning 条目**：对目录跑 `-C/-L/-a` 时标题行会正确打印阈值，但下方 warning 列表为空、函数计数也偏少——同一份文件单独跑报 N 条、放进目录跑报 0 条；`-w` 模式不受此影响。**每次升级 lizard 后用「同一批文件：逐文件 `-w` vs 目录 `-w`」对照一次行数**，相等才可对目录直接跑；不等就对目录只用 `--csv` 全量导出后离线过滤，或逐文件 `-w` 累加，阈值判定不交给目录模式的默认输出；
   * `--csv` 默认**无表头**（加 `-V` 可输出表头行），11 列固定顺序为 `NLOC, CCN, token_count, parameter_count, length, 函数名@起始行-结束行@文件, 文件, 函数名, 签名, 起始行, 结束行`——第 1 列是 NLOC 不是 CCN，按列名猜测会取反，按位置取或加 `-V` 读表头；
-  * **Shell 走 C-like 兜底解析器**：`.sh` 文件会输出看似正常的一行，其中 NLOC / CCN / 行区间可用，**参数个数恒为 0**（函数实参不被识别）——Shell 交付物的参数列走 L2 / L3 人工核对，不得引用 lizard 的 PARAM 列当证据；
+  * **Shell 走 C-like 兜底解析器**：`.sh` 文件会输出看似正常的一行，其中 NLOC / CCN / 行区间可用，**参数个数恒为 0**（函数实参不被识别），嵌套函数定义会被并入外层函数导致长度与 CCN 虚高——Shell 交付物的参数列 / 过长函数走 L2 / L3 人工核对，不得引用 lizard 的 PARAM / length 列当证据；
   * CCN 不是分支数：每个 `if` / `elif` / `case` / `&&` / `||` / 循环各计 1，再加函数基线 1，所以 `a and b and c` 不分支也 +3——用 CCN 找长 switch 是「高概率候选」而非「分支计数」（§8.1 第 3 类）。
 * mutator 成本高（全量变异 ≈ 测试跑 N 倍）：长期维护项目启用；一次性交付建议只跑 crapper / dryer。
 * 工具报告是线索不是结论：可能漏报（未覆盖的写法）或误报（合理重构），每条都要人工复核——与 `check_assertion_strength.py` 同一立场。
