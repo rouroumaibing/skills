@@ -1,9 +1,9 @@
 ---
 name: troubleshooting
-description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配、跳板机换密钥后免密失败、HOST_KEY_CHANGED、trust-host、上传文件到跳板机、本机文件传到跳板机、apply.py file。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；也覆盖集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求）与本机文件/目录上传到跳板机，即使用户没明说 troubleshooting。免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
+description: "触发词：排查问题、定位问题、查日志、查 pod、客户报错、某组件某版本出问题、切换到某个版本看代码、多仓库搜代码、连环境看机器/集群/节点日志、主机密钥不匹配、跳板机换密钥后免密失败、HOST_KEY_CHANGED、trust-host、上传文件到跳板机、本机文件传到跳板机、apply.py file、本机集群排查、本地 k8s、Docker Desktop k8s、kind 集群、minikube、PV 挂载失败、PVC 绑定异常、pod ContainerCreating 卡住、rollout 卡住、NFS 挂载失败。统一入口：连跳板机查集群 pod/节点日志、在多个本地代码库查代码、按客户报错与软件版本切到对应版本只读 worktree 定位（通常连不上客户环境）；也覆盖集群/节点/DB 写操作（删 pod、scale 扩缩容、rollout restart、systemctl 重启、修数据等修复/回滚类诉求）与本机文件/目录上传到跳板机，即使用户没明说 troubleshooting。本机 / 本地 k8s（kubectl 直连，不经跳板机）同样走本 skill：跳过跳板机连接段，报告模板照用。免密配置与主机密钥轮换只经 setup_ssh.py 由运维手动运行，Agent 不代做；修复写操作只经 apply.py（白名单 + T1/T2R/T2U/T3 授权分层 + 强制备份），verify.py 复验不过回滚。"
 metadata:
   agent_created: true
-  version: "13"
+  version: "14"
 ---
 
 # Troubleshooting
@@ -26,6 +26,7 @@ metadata:
 | 要在多个本地仓库里查代码，不涉及特定客户版本 | modes/code-search.md |
 | 客户反馈了问题，只有报错/版本，连不上客户环境 | modes/customer-issue.md |
 | 用户问「某行为在运行时**会不会发生 / 是否会被… / 确认…**」等**行为确认型**问题 | 默认走 modes/env-debug.md **上环境证伪**并套用 `templates/behavior-confirmation.md` 出报告；**代码级确认作为可选并行旁证**：组件源码可达（codehub/upstream）即分析佐证，不可达则跳过，非 fallback |
+| 本机 / 本地 k8s（kubectl 直连，不经跳板机）| modes/env-debug.md，但**跳过第一段「连跳板机」与 `connect.py` 前置**——本机 `kubectl` 直接可用，不走 `scripts/` 的跳板机通道；写操作不走 `apply.py`（其跳板机依赖在本机是负担），按 `automation-task-execution` 的「环境归属」声明放行并先备份；**报告模板照用**（`templates/troubleshooting.md`：结论先行 / 环境指纹 / 对照组 / 残留检查）——本机场景用不上连接段，但用得上模板，散文式结论漏掉的恰恰是「会不会复发」所需的那几项 |
 
 **专门通道速查**（主入口只做指路，命令与参数在 mode 内）：集群 pod/节点/网络问题走 env-debug.md → 对应 `modes/diagnostics/<场景>.md`；目标机器**不在 K8s 内**（网关/DB/负载均衡）用 `logs.py host-exec` / `host-log` 经跳板机 direct-tcpip 隧道直连，凭据在 `conn.sshpassword`（共享密码列表）或 `conn.host_credentials.<host>`（按机器覆盖），详见 node.md「非集群机器」；网络问题 ping/traceroute 只给通断、需定位**哪一跳丢包**时用节点或 host 上的 `tcpdump` 抓包对照（强制只读约束），详见 network.md「抓包定位丢包点」。这些都是只读诊断，命令同样受白名单约束。
 
