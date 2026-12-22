@@ -38,7 +38,7 @@ STRONG = "STRONG"
 WEAK = "WEAK"
 
 SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "__pycache__",
-             "target", ".next", ".workbuddy", ".venv", "venv"}
+             "target", ".next", ".venv", "venv"}
 
 # ---------------------------------------------------------------------------
 # Assertion forms.
