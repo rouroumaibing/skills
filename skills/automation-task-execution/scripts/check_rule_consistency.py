@@ -10,9 +10,8 @@ disagree about, say, how many retries are allowed.
 
 This script checks the rules that must not drift: the retry limit,
 the four authorization-boundary categories, the assertion rules (including
-the acceptance-level rule), and the newer triage-mode / gap-dimension
-entries that a later edit could silently drop. It also flags superseded
-wordings (FORBIDDEN) whose presence would silently reintroduce a fixed
+the acceptance-level rule), and the triage-mode / gap-dimension entries
+that an edit can silently drop. It also flags superseded wordings (FORBIDDEN) whose presence would silently reintroduce a fixed
 rule conflict. Rules marked `unique` additionally fail when their
 wording is duplicated inside a single document. It only *reports* — it
 never edits the documents.
@@ -106,7 +105,7 @@ RULES: List[Rule] = [
         pattern=r"断言[、+\s]*代码模式[、+\s]*资源池姿态[、+\s]*TODO\s*/\s*占位符清零[、+\s]*写死值清零[、+\s]*门控改动标注[、+\s]*不可逆操作护栏作账[、+\s]*依赖声明对账[、+\s]*质量门对账",
         docs=("SKILL.md", "templates/execution-plan.md", "references/prompt-templates.md",
               "references/reconciliation.md"),
-        note="完成判据对账扩为九项：断言、代码模式、资源池姿态、TODO / 占位符清零、写死值清零、门控改动标注、"
+        note="完成判据对账为九项（九对账）：断言、代码模式、资源池姿态、TODO / 占位符清零、写死值清零、门控改动标注、"
              "不可逆操作护栏作账、依赖声明对账、质量门对账；枚举顺序与措辞三处必须一致，漏一项就回到只看退出码的老路",
     ),
     Rule(
@@ -148,7 +147,7 @@ RULES: List[Rule] = [
         name="缺口维度：条件分支覆盖与产出物验收",
         pattern=r"\| 条件分支覆盖 \|[^\n]*\n\| 产出物验收 \|",
         docs=("templates/gap-analysis.md",),
-        note="§2 两个新增维度须相邻保留；任一被删、改名或调序都会使匹配消失并被报为未声明",
+        note="§2 这两个维度须相邻保留；任一被删、改名或调序都会使匹配消失并被报为未声明",
         unique=True,
     ),
     Rule(
@@ -213,13 +212,13 @@ RULES: List[Rule] = [
         pattern=r"## 铁律\n",
         docs=("SKILL.md",),
         note="铁律标题去计数化，交叉引用按名称锚点（铁律·断言强度守恒 / 铁律·方案确认门等）；"
-             "残留「五条 / 六条铁律」计数标题会被 FORBIDDEN 拦截",
+             "出现「五条 / 六条铁律」计数标题即被 FORBIDDEN 拦截",
         unique=True,
     ),
 ]
 
-# Wordings that must not appear anywhere. These are superseded phrasings
-# that would silently reintroduce a fixed conflict — unlike the rules
+# Wordings that must not appear anywhere. Each is a superseded phrasing
+# that would silently reintroduce a resolved conflict — unlike the rules
 # above, the check flags the *presence* of the text, not disagreement.
 # Matching is exact by design: a rewording of a superseded phrase slips
 # through, so append the new wording here when it reappears in testing.
@@ -228,15 +227,15 @@ FORBIDDEN: List[Tuple[str, str]] = [
      "旧措辞会把「做了假设」的地方塞回待确认项，触发「待确认项非空必须停」。"
      "正确口径：待确认项只收「AI 无法判断的地方」，默认假设放 §4b"),
     ("四对账",
-     "对账清单已扩为九项（九对账），残留「四对账」字样说明该处未同步更新"),
+     "对账清单为九项（九对账）；出现「四对账」说明该处未与 reconciliation.md 同步"),
     ("六对账",
-     "对账清单已扩为九项（九对账），残留「六对账」字样说明该处未同步更新"),
+     "对账清单为九项（九对账）；出现「六对账」说明该处未与 reconciliation.md 同步"),
     ("八对账",
-     "对账清单已扩为九项（九对账），残留「八对账」字样说明该处未同步更新"),
+     "对账清单为九项（九对账）；出现「八对账」说明该处未与 reconciliation.md 同步"),
     ("TODO 清零",
-     "对账第 4 项已扩为「TODO / 占位符清零」，残留旧名说明该处未同步更新"),
+     "对账第 4 项为「TODO / 占位符清零」；出现「TODO 清零」旧名说明该处未同步"),
     ("五条铁律",
-     "铁律标题已去计数、交叉引用改名称锚点，残留计数标题说明该处未同步"),
+     "铁律标题不带计数、交叉引用按名称锚点；出现计数标题说明该处未同步"),
 ]
 
 # Quoted in SKILL.md, references/code-discipline.md §8, references/reconciliation.md and README.md; move a category = update every quoted count.
