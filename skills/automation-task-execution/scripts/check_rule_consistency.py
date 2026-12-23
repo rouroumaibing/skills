@@ -240,7 +240,8 @@ FORBIDDEN: List[Tuple[str, str]] = [
 ]
 
 # Quoted in SKILL.md, references/code-discipline.md §8, references/reconciliation.md and README.md; move a category = update every quoted count.
-EXPECTED_SMELL_GROUPS: Dict[str, int] = {"A": 3, "B": 2, "C": 19, "D": 3}
+EXPECTED_SMELL_GROUPS: Dict[str, int] = {"A": 3, "B": 2, "C": 20, "D": 3}
+SMELL_TOTAL = sum(EXPECTED_SMELL_GROUPS.values())
 
 
 @dataclass
@@ -329,7 +330,7 @@ def check_smell_structure(text: str) -> List[Finding]:
             elif line.lstrip().startswith("- **处理**"):
                 per_cat[current_id][1] += 1
 
-    expected = set(range(1, 28))
+    expected = set(range(1, SMELL_TOTAL + 1))
     found = set(ids)
     missing = sorted(expected - found)
     duplicated = sorted({i for i in ids if ids.count(i) > 1})
@@ -337,7 +338,7 @@ def check_smell_structure(text: str) -> List[Finding]:
         findings.append(Finding(
             rule="坏味道清单结构",
             severity="高",
-            detail=f"编号缺失：{missing}（应为 1..27 连续）",
+            detail=f"编号缺失：{missing}（应为 1..{SMELL_TOTAL} 连续）",
             evidence=[],
         ))
     if duplicated:
@@ -352,7 +353,7 @@ def check_smell_structure(text: str) -> List[Finding]:
         findings.append(Finding(
             rule="坏味道清单结构",
             severity="高",
-            detail=f"编号越界：{unexpected}（清单固定 27 类）",
+            detail=f"编号越界：{unexpected}（清单固定 {SMELL_TOTAL} 类）",
             evidence=[],
         ))
 
@@ -367,11 +368,11 @@ def check_smell_structure(text: str) -> List[Finding]:
 
     summary = "、".join(f"{g}={counts.get(g, 0)}" for g in "ABCD")
     total = sum(counts.values())
-    if total != 27 or sorted(counts) != list("ABCD"):
+    if total != SMELL_TOTAL or sorted(counts) != list("ABCD"):
         findings.append(Finding(
             rule="坏味道清单结构",
             severity="高",
-            detail=f"分组计数异常：{summary}，合计 {total}（应 A+B+C+D=27 且四组齐全）"
+            detail=f"分组计数异常：{summary}，合计 {total}（应 A+B+C+D={SMELL_TOTAL} 且四组齐全）"
                    "——其它文档引用的分组数字须与此一致",
             evidence=[],
         ))
@@ -450,7 +451,7 @@ def check(skill_dir: str) -> List[Finding]:
                     evidence=[s[:80] + ("…" if len(s) > 80 else "")],
                 ))
 
-    # Wording rules cannot see whether the 27 categories still add up per group.
+    # Wording rules cannot see whether the categories still add up per group.
     smells_path = os.path.join(skill_dir, "references/code-smells.md")
     smells_text = read_doc(smells_path)
     if smells_text:
