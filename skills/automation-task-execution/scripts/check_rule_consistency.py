@@ -239,6 +239,9 @@ FORBIDDEN: List[Tuple[str, str]] = [
      "铁律标题已去计数、交叉引用改名称锚点，残留计数标题说明该处未同步"),
 ]
 
+# Quoted in SKILL.md, references/code-discipline.md §8, references/reconciliation.md and README.md; move a category = update every quoted count.
+EXPECTED_SMELL_GROUPS: Dict[str, int] = {"A": 3, "B": 2, "C": 19, "D": 3}
+
 
 @dataclass
 class Finding:
@@ -270,6 +273,119 @@ def collect_values(text: str, rule: Rule) -> List[str]:
         if value not in out:
             out.append(value)
     return out
+
+
+def check_smell_structure(text: str) -> List[Finding]:
+    """Check grouping and numbering of the code-smell checklist.
+
+    text: contents of references/code-smells.md. Returns findings for a
+    missing / duplicated / out-of-range id, a category outside every group or
+    without a judgement or remedy bullet, and a group count differing from
+    EXPECTED_SMELL_GROUPS.
+    """
+    findings: List[Finding] = []
+    group_re = re.compile(r"^## [一二三四五六七八九十]+、([A-Z]) 组[：:]")
+    cat_re = re.compile(r"^### (\d+)\s")
+    section_re = re.compile(r"^## ")
+
+    counts: Dict[str, int] = {}
+    ids: List[int] = []
+    per_cat: Dict[int, List[int]] = {}   # id -> [judgement bullets, remedy bullets]
+    current_group: Optional[str] = None
+    current_id: Optional[int] = None
+    seen_groups: List[str] = []
+
+    for line in text.split("\n"):
+        m = group_re.match(line)
+        if m:
+            current_group = m.group(1)
+            seen_groups.append(current_group)
+            counts.setdefault(current_group, 0)
+            current_id = None
+            continue
+        if section_re.match(line):
+            # Any other level-2 heading ends the current group.
+            current_group = None
+            current_id = None
+            continue
+        m = cat_re.match(line)
+        if m:
+            current_id = int(m.group(1))
+            ids.append(current_id)
+            per_cat[current_id] = [0, 0]
+            if current_group is None:
+                findings.append(Finding(
+                    rule="坏味道清单结构",
+                    severity="高",
+                    detail=f"第 {current_id} 类出现在任何分组标题之外",
+                    evidence=[line.strip()],
+                ))
+            else:
+                counts[current_group] += 1
+            continue
+        if current_id is not None:
+            if line.lstrip().startswith("- **判定**"):
+                per_cat[current_id][0] += 1
+            elif line.lstrip().startswith("- **处理**"):
+                per_cat[current_id][1] += 1
+
+    expected = set(range(1, 28))
+    found = set(ids)
+    missing = sorted(expected - found)
+    duplicated = sorted({i for i in ids if ids.count(i) > 1})
+    if missing:
+        findings.append(Finding(
+            rule="坏味道清单结构",
+            severity="高",
+            detail=f"编号缺失：{missing}（应为 1..27 连续）",
+            evidence=[],
+        ))
+    if duplicated:
+        findings.append(Finding(
+            rule="坏味道清单结构",
+            severity="高",
+            detail=f"编号重复：{duplicated}",
+            evidence=[],
+        ))
+    unexpected = sorted(found - expected)
+    if unexpected:
+        findings.append(Finding(
+            rule="坏味道清单结构",
+            severity="高",
+            detail=f"编号越界：{unexpected}（清单固定 27 类）",
+            evidence=[],
+        ))
+
+    for i, (j, h) in sorted(per_cat.items()):
+        if j == 0 or h == 0:
+            findings.append(Finding(
+                rule="坏味道清单结构",
+                severity="中",
+                detail=f"第 {i} 类缺少要点：判定 {j} 条、处理 {h} 条（各应有 1 条）",
+                evidence=[],
+            ))
+
+    summary = "、".join(f"{g}={counts.get(g, 0)}" for g in "ABCD")
+    total = sum(counts.values())
+    if total != 27 or sorted(counts) != list("ABCD"):
+        findings.append(Finding(
+            rule="坏味道清单结构",
+            severity="高",
+            detail=f"分组计数异常：{summary}，合计 {total}（应 A+B+C+D=27 且四组齐全）"
+                   "——其它文档引用的分组数字须与此一致",
+            evidence=[],
+        ))
+    elif any(counts[g] != EXPECTED_SMELL_GROUPS[g] for g in "ABCD"):
+        # Total still adds up but a category moved between groups.
+        expected = "、".join(f"{g}={EXPECTED_SMELL_GROUPS[g]}" for g in "ABCD")
+        findings.append(Finding(
+            rule="坏味道清单结构",
+            severity="高",
+            detail=f"分组计数与登记值不符：实际 {summary}，登记 {expected}"
+                   "——类别移组须同步更新其它文档引用的分组数字与本脚本的 EXPECTED_SMELL_GROUPS",
+            evidence=[],
+        ))
+    return findings
 
 
 def check(skill_dir: str) -> List[Finding]:
@@ -333,6 +449,12 @@ def check(skill_dir: str) -> List[Finding]:
                             f"（{len(s)} 字符），可能是补丁被重复应用"),
                     evidence=[s[:80] + ("…" if len(s) > 80 else "")],
                 ))
+
+    # Wording rules cannot see whether the 27 categories still add up per group.
+    smells_path = os.path.join(skill_dir, "references/code-smells.md")
+    smells_text = read_doc(smells_path)
+    if smells_text:
+        findings.extend(check_smell_structure(smells_text))
 
     for rule in RULES:
         per_doc = {d: collect_values(texts[d], rule) for d in rule.docs}
@@ -414,7 +536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if findings else 0
 
     if not findings:
-        print(f"✓ {len(RULES)} 条规则在所涉文档中一致。")
+        print(f"✓ {len(RULES)} 条规则在所涉文档中一致；坏味道清单分组与编号结构校验通过。")
         return 0
 
     order = {"高": 0, "中": 1}
