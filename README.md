@@ -44,6 +44,7 @@ All skills in this repository. Click links for full documentation.
 
 6. **可变数据单一事实源**：skill 含运行时写入的数据目录（知识库、命中遥测日志等）时，仓库是唯一事实源；已安装副本的这些路径必须用软链指向仓库对应路径，禁止复制成独立实体——否则运行时写入只落在副本，永不回库。同步副本时只同步静态代码（SKILL.md / scripts / references），遇软链跳过，不要把软链覆盖回实体：用 rsync 时**必须带 `--keep-dirlinks`**，不带会把目标端软链替换成源目录的实体拷贝，且替换后两侧内容一致、diff 看不出来，只有 `find -type l` 或 inode 比对能发现；同步后核对软链数未减。
 7. **正文只写现状**：skill 正文（SKILL.md / references / templates / 脚本注释）只描述当前规则与逻辑，按主题组织，不按修改时间顺序累积。不写版本演进（`v12+` / `自 vX 起`）、变更叙述（`新增` / `原来` / `改为` / `不再`）、事故复盘（`实测某次…`）、修 bug 事后叙事（`回归 bug 防护`）、内部迭代编号（`E5-1` / `A2`）。这些历史与原因写进 commit message。判断标准：对首次读者，正文每一句都应是在陈述「现在怎么做」，而不是「相对过去改了什么」。
+8. **修改 skill 可搭配 `how-code-chain-work`**：防止改名 / 重组后遗留旧引用。
 
 ### 新增 Skill
 
