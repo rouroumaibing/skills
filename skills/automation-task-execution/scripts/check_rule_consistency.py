@@ -204,7 +204,7 @@ RULES: List[Rule] = [
         name="提交自查表外置",
         pattern=r"references/submission-checklist\.md",
         docs=("SKILL.md",),
-        note="完整自查表（43 项）外置为引用文件，SKILL.md 只保留核心十一项；"
+        note="完整自查表（46 项）外置为引用文件，SKILL.md 只保留核心十一项；"
              "删除指针会让完整清单静默失效",
     ),
     Rule(
@@ -388,6 +388,61 @@ def check_smell_structure(text: str) -> List[Finding]:
     return findings
 
 
+def check_checklist_count(skill_dir: str) -> List[Finding]:
+    """The item count SKILL.md quotes must match the real checklist.
+
+    submission-checklist.md states its total in three places (title, the
+    group table's sum line, the closing count note). SKILL.md quotes that
+    total twice. A generic Rule cannot express "these numbers must agree"
+    because the wording around the number varies, so this function collects
+    every `N 项` that sits next to a checklist word and compares the sets.
+    """
+    findings: List[Finding] = []
+    docs = ("SKILL.md", "references/submission-checklist.md")
+    texts = {d: read_doc(os.path.join(skill_dir, d)) for d in docs}
+    if not all(texts.values()):
+        return findings
+
+    # A number that is followed by 项 and preceded (within ~12 chars) by a
+    # checklist word, or the "= N。" closing a 项数合计 sum line (that line
+    # has no 项 after the number). Two groups keep the alternation from
+    # swallowing the number into a non-capturing branch.
+    near = re.compile(
+        r"(?:自查表|完整清单|项数合计|共)[^。\n]{0,12}?(\d+) 项"
+        r"|项数合计[^。\n]*?=\s*(\d+)。"
+        r"|(\d+) 项(?:完整清单|，按)"
+    )
+    per_doc: Dict[str, List[str]] = {}
+    for d, text in texts.items():
+        vals: List[str] = []
+        for m in near.finditer(text):
+            v = m.group(1) or m.group(2) or m.group(3)
+            if v and v not in vals:
+                vals.append(v)
+        per_doc[d] = vals
+        if len(vals) > 1:
+            findings.append(Finding(
+                rule="自查表项数",
+                severity="高",
+                detail=f"`{d}` 内部引用的自查表项数不一致：" + "、".join(vals),
+                evidence=[],
+            ))
+
+    skill_vals = set(per_doc["SKILL.md"])
+    checklist_vals = set(per_doc["references/submission-checklist.md"])
+    if skill_vals and checklist_vals and skill_vals != checklist_vals:
+        findings.append(Finding(
+            rule="自查表项数",
+            severity="高",
+            detail=("SKILL.md 引用的自查表项数与 submission-checklist.md 不一致："
+                    f"SKILL.md={'/'.join(sorted(skill_vals))}，"
+                    f"submission-checklist.md={'/'.join(sorted(checklist_vals))}"
+                    "——增删自查表条目时两处同步"),
+            evidence=[],
+        ))
+    return findings
+
+
 def check(skill_dir: str) -> List[Finding]:
     findings: List[Finding] = []
 
@@ -455,6 +510,8 @@ def check(skill_dir: str) -> List[Finding]:
     smells_text = read_doc(smells_path)
     if smells_text:
         findings.extend(check_smell_structure(smells_text))
+
+    findings.extend(check_checklist_count(skill_dir))
 
     for rule in RULES:
         per_doc = {d: collect_values(texts[d], rule) for d in rule.docs}
@@ -536,7 +593,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1 if findings else 0
 
     if not findings:
-        print(f"✓ {len(RULES)} 条规则在所涉文档中一致；坏味道清单分组与编号结构校验通过。")
+        print(f"✓ {len(RULES)} 条规则在所涉文档中一致；坏味道清单分组与编号结构校验通过；"
+              f"自查表项数跨文件一致。")
         return 0
 
     order = {"高": 0, "中": 1}
